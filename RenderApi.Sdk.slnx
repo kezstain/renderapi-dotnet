@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/RenderApi.Core/RenderApi.Core.csproj" />
+    <Project Path="src/RenderApi.Client/RenderApi.Client.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/RenderApi.Client.Tests/RenderApi.Client.Tests.csproj" />
+  </Folder>
+</Solution>

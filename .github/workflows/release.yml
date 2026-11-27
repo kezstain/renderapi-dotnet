@@ -1,0 +1,52 @@
+# Runs in the public SDK repository. A v<version> tag (pushed by the internal repo's
+# sdk-release workflow) tests, packs and publishes RenderApi.Client to nuget.org, then
+# creates a GitHub release. Packing here gives Source Link this public repository's URLs.
+# Publishes with nuget.org Trusted Publishing (no stored API key): a policy on nuget.org
+# trusts this repository's release.yml. Needs the repository variable NUGET_USER (the
+# nuget.org profile name that owns the policy).
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write   # create the GitHub release
+  id-token: write   # OIDC token for nuget.org Trusted Publishing
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Version
+        id: version
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: dotnet test RenderApi.Sdk.slnx -c Release
+
+      - name: Pack
+        run: dotnet pack src/RenderApi.Client/RenderApi.Client.csproj -c Release -p:Version=${{ steps.version.outputs.version }} -o ./nupkgs
+
+      - name: nuget.org login (Trusted Publishing)
+        id: nuget
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push to nuget.org
+        run: dotnet nuget push "./nupkgs/*.nupkg" --api-key "${{ steps.nuget.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" ./nupkgs/* --title "$GITHUB_REF_NAME" --notes "See [CHANGELOG.md](CHANGELOG.md)."

@@ -1,0 +1,478 @@
+using System.Net.Http.Headers;
+using System.Text.Json;
+using Microsoft.Extensions.Options;
+using RenderApi.Core.Models;
+using RenderApi.Core.Services;
+
+namespace RenderApi.Client;
+
+internal sealed class RenderApiClient : IRenderApiClient
+{
+    private readonly IHttpClientFactory _httpFactory;
+    private readonly RenderApiClientOptions _options;
+    private readonly IRenderService _renderService;
+    private readonly IFilterExpressionEvaluator _filterEvaluator;
+    private readonly UsageCollector _usageCollector;
+    private readonly TemplateCache _cache = new();
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    public RenderApiClient(
+        IHttpClientFactory httpFactory,
+        IOptions<RenderApiClientOptions> options,
+        IRenderService renderService,
+        IFilterExpressionEvaluator filterEvaluator,
+        UsageCollector usageCollector)
+    {
+        _httpFactory = httpFactory;
+        _options = options.Value;
+        _renderService = renderService;
+        _filterEvaluator = filterEvaluator;
+        _usageCollector = usageCollector;
+    }
+
+    public async Task<string> RenderAsync(string templateId, string jsonData, CancellationToken ct = default)
+    {
+        if (!_options.RenderLocally)
+        {
+            using var response = await PostRenderAsync(templateId, jsonData, ct);
+            return await response.Content.ReadAsStringAsync(ct);
+        }
+
+        var bundle = await GetOrFetchBundleAsync(templateId, ct);
+        var filterLists = await GetOrFetchFilterListsAsync(ct);
+        var listsLookup = BuildListsLookup(filterLists);
+
+        var alt = SelectAlternative(bundle, jsonData, listsLookup);
+        if (alt == null || string.IsNullOrWhiteSpace(alt.Content))
+            throw new RenderApiClientException($"No matching alternative with content found for template '{templateId}'.");
+
+        _usageCollector.Record(templateId, alt.Name, bundle.OutputType);
+
+        return string.IsNullOrEmpty(alt.SkinContent)
+            ? _renderService.RenderText(alt.Content, jsonData)
+            : _renderService.RenderWithSkin(alt.Content, alt.SkinContent, jsonData);
+    }
+
+    public async Task<byte[]> RenderPdfAsync(string templateId, string jsonData, CancellationToken ct = default)
+    {
+        // PDFs always render on the server.
+        var http = CreateClient();
+        var content = new StringContent(jsonData, System.Text.Encoding.UTF8, "application/json");
+        var response = await http.PostAsync($"{_options.BaseUrl}/api/templates/{templateId}/render", content, ct);
+
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
+            throw new RenderApiClientException(
+                $"PDF render API call failed ({(int)response.StatusCode}): {errorBody}");
+        }
+
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    public async Task<BooleanRenderResult> EvaluateAsync(string templateId, string jsonData, CancellationToken ct = default)
+    {
+        if (!_options.RenderLocally)
+        {
+            using var response = await PostRenderAsync(templateId, jsonData, ct);
+            var json = await response.Content.ReadAsStringAsync(ct);
+            return JsonSerializer.Deserialize<BooleanRenderResult>(json, JsonOpts)
+                ?? throw new RenderApiClientException("Empty boolean render response.");
+        }
+
+        var bundle = await GetOrFetchBundleAsync(templateId, ct);
+        var filterLists = await GetOrFetchFilterListsAsync(ct);
+        var listsLookup = BuildListsLookup(filterLists);
+
+        using var doc = JsonDocument.Parse(jsonData);
+        var data = doc.RootElement;
+
+        foreach (var alt in bundle.Alternatives
+            .Where(a => a.SortOrder != 0 && !string.IsNullOrWhiteSpace(a.Filter))
+            .OrderBy(a => a.SortOrder))
+        {
+            try
+            {
+                if (_filterEvaluator.IsMatch(data, alt.Filter!, listsLookup))
+                {
+                    _usageCollector.Record(templateId, alt.Name, bundle.OutputType);
+                    return new BooleanRenderResult { Result = true, MatchedRule = alt.Name };
+                }
+            }
+            catch
+            {
+                // Skip alternatives with invalid filters
+            }
+        }
+
+        _usageCollector.Record(templateId, "Default", bundle.OutputType);
+        return new BooleanRenderResult { Result = false, MatchedRule = null };
+    }
+
+    public async Task<List<TemplateApiListItem>> ListTemplatesAsync(CancellationToken ct = default)
+    {
+        using var client = CreateClient();
+        var response = await client.GetAsync($"{_options.BaseUrl}/api/templates", ct);
+        await EnsureSuccessAsync(response);
+
+        var json = await response.Content.ReadAsStringAsync(ct);
+        return JsonSerializer.Deserialize<List<TemplateApiListItem>>(json, JsonOpts)
+            ?? new List<TemplateApiListItem>();
+    }
+
+    public async Task<TemplateBundleResponse> GetTemplateBundleAsync(string templateId, CancellationToken ct = default)
+    {
+        return await GetOrFetchBundleAsync(templateId, ct);
+    }
+
+    public async Task<List<ModelApiListItem>> ListModelsAsync(CancellationToken ct = default)
+    {
+        using var client = CreateClient();
+        var response = await client.GetAsync($"{_options.BaseUrl}/api/models", ct);
+        await EnsureSuccessAsync(response);
+        var json = await response.Content.ReadAsStringAsync(ct);
+        return JsonSerializer.Deserialize<List<ModelApiListItem>>(json, JsonOpts) ?? new List<ModelApiListItem>();
+    }
+
+    public async Task<List<SkinApiItem>> ListSkinsAsync(CancellationToken ct = default)
+    {
+        using var client = CreateClient();
+        var response = await client.GetAsync($"{_options.BaseUrl}/api/skins", ct);
+        await EnsureSuccessAsync(response);
+        var json = await response.Content.ReadAsStringAsync(ct);
+        return JsonSerializer.Deserialize<List<SkinApiItem>>(json, JsonOpts) ?? new List<SkinApiItem>();
+    }
+
+    public async Task<List<PdfFormFieldApiItem>> GetPdfFormFieldsAsync(
+        byte[] pdfBytes, string fileName = "form.pdf", CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        var pdfContent = new ByteArrayContent(pdfBytes);
+        pdfContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        form.Add(pdfContent, "pdf", fileName);
+
+        using var client = CreateClient();
+        var response = await client.PostAsync($"{_options.BaseUrl}/api/render/express-fields", form, ct);
+        await EnsureSuccessAsync(response);
+        var json = await response.Content.ReadAsStringAsync(ct);
+        return JsonSerializer.Deserialize<List<PdfFormFieldApiItem>>(json, JsonOpts) ?? new List<PdfFormFieldApiItem>();
+    }
+
+    public async Task<ModelApiDetail> GetModelAsync(string modelId, CancellationToken ct = default)
+    {
+        using var client = CreateClient();
+        var response = await client.GetAsync($"{_options.BaseUrl}/api/models/{Uri.EscapeDataString(modelId)}", ct);
+        await EnsureSuccessAsync(response);
+        var json = await response.Content.ReadAsStringAsync(ct);
+        return JsonSerializer.Deserialize<ModelApiDetail>(json, JsonOpts)
+            ?? throw new RenderApiClientException("Empty model response.");
+    }
+
+    public async Task<byte[]> RenderPdfExpressAsync(
+        byte[] pdfBytes,
+        string jsonModel,
+        IEnumerable<PdfFieldMappingSnapshot>? mappings = null,
+        string fileName = "form.pdf",
+        CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        AppendExpressItem(form, pdfBytes, jsonModel, mappings, fileName,
+            pdfFieldName: "pdf", modelFieldName: "model", mappingsFieldName: "mappings");
+
+        using var client = CreateClient();
+        var response = await client.PostAsync($"{_options.BaseUrl}/api/render/express", form, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
+            throw new RenderApiClientException(
+                $"Express render failed ({(int)response.StatusCode}): {errorBody}",
+                (int)response.StatusCode);
+        }
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    public async Task<byte[]> RenderPdfExpressCombinedAsync(
+        IEnumerable<ExpressRenderItem> items,
+        CancellationToken ct = default)
+    {
+        var itemList = items?.ToList() ?? new List<ExpressRenderItem>();
+        if (itemList.Count == 0)
+            throw new RenderApiClientException("RenderPdfExpressCombinedAsync requires at least one item.");
+
+        using var form = new MultipartFormDataContent();
+        foreach (var item in itemList)
+        {
+            AppendExpressItem(form, item.PdfBytes, item.JsonModel, item.Mappings, item.FileName,
+                pdfFieldName: "pdfs", modelFieldName: "models", mappingsFieldName: "mappings");
+        }
+
+        using var client = CreateClient();
+        var response = await client.PostAsync($"{_options.BaseUrl}/api/render/express-combined", form, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
+            throw new RenderApiClientException(
+                $"Express combined render failed ({(int)response.StatusCode}): {errorBody}",
+                (int)response.StatusCode);
+        }
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    public async Task<EmbedSessionResponse> CreateEmbedSessionAsync(EmbedSessionRequest request, CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(request.WidgetId), "widgetId");
+        form.Add(new StringContent(request.Actor), "actor");
+        form.Add(new StringContent(request.AllowPublish ? "publish" : "edit"), "permission");
+        if (request.Origin != null) form.Add(new StringContent(request.Origin), "origin");
+        if (request.TemplateId != null) form.Add(new StringContent(request.TemplateId), "templateId");
+        if (request.Name != null) form.Add(new StringContent(request.Name), "name");
+        if (request.JsonModel != null) form.Add(new StringContent(request.JsonModel), "jsonModel");
+        if (request.Type == EmbedTemplateType.Text && request.TemplateId == null)
+            form.Add(new StringContent("text"), "type");
+        if (request.Content != null) form.Add(new StringContent(request.Content), "content");
+        if (request.SkinId != null) form.Add(new StringContent(request.SkinId), "skinId");
+        if (request.Skins != null) form.Add(new StringContent(request.Skins.Value.ToString().ToLowerInvariant()), "skins");
+        if (request.PdfBytes != null)
+        {
+            var pdfContent = new ByteArrayContent(request.PdfBytes);
+            pdfContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+            form.Add(pdfContent, "pdf", request.PdfFileName);
+        }
+
+        using var client = CreateClient();
+        var response = await client.PostAsync($"{_options.BaseUrl}/api/embed-sessions", form, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
+            throw new RenderApiClientException(
+                $"Embed session failed ({(int)response.StatusCode}): {errorBody}",
+                (int)response.StatusCode);
+        }
+
+        var json = await response.Content.ReadAsStringAsync(ct);
+        return JsonSerializer.Deserialize<EmbedSessionResponse>(json, JsonOpts)
+               ?? throw new RenderApiClientException("Empty embed session response.");
+    }
+
+    public void InvalidateCache(string? templateId = null)
+    {
+        _cache.Invalidate(templateId);
+    }
+
+    // ── Private helpers ──────────────────────────────────────────────────────
+
+    /// <summary>Server-side render (POST /api/templates/{id}/render); throws on a non-success status.</summary>
+    private async Task<HttpResponseMessage> PostRenderAsync(string templateId, string jsonData, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var draftParam = _options.UseDraft ? "?draft=true" : "";
+        var content = new StringContent(jsonData, System.Text.Encoding.UTF8, "application/json");
+        var response = await client.PostAsync(
+            $"{_options.BaseUrl}/api/templates/{Uri.EscapeDataString(templateId)}/render{draftParam}", content, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync(ct);
+            response.Dispose();
+            throw new RenderApiClientException(
+                $"Render API call failed ({(int)response.StatusCode}): {body}", (int)response.StatusCode);
+        }
+        return response;
+    }
+
+    /// <summary>
+    /// Appends one PDF+model(+mappings) tuple to a multipart form. For combined renders the
+    /// API expects each repeated field under the same name (pdfs/models/mappings).
+    /// </summary>
+    private static void AppendExpressItem(
+        MultipartFormDataContent form,
+        byte[] pdfBytes,
+        string jsonModel,
+        IEnumerable<PdfFieldMappingSnapshot>? mappings,
+        string fileName,
+        string pdfFieldName,
+        string modelFieldName,
+        string mappingsFieldName)
+    {
+        var pdfContent = new ByteArrayContent(pdfBytes);
+        pdfContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        form.Add(pdfContent, pdfFieldName, fileName);
+
+        form.Add(new StringContent(jsonModel, System.Text.Encoding.UTF8, "application/json"), modelFieldName);
+
+        // Always send a slot for mappings — even if null/empty — so positional alignment with
+        // pdfs/models is preserved when callers omit mappings on some items.
+        var mappingsJson = mappings == null
+            ? string.Empty
+            : JsonSerializer.Serialize(mappings, JsonOpts);
+        form.Add(new StringContent(mappingsJson, System.Text.Encoding.UTF8, "application/json"), mappingsFieldName);
+    }
+
+    /// <summary>
+    /// A template's bundle: from the cache with no network call while it's younger than
+    /// <see cref="RenderApiClientOptions.CacheDuration"/>; after that a cheap "has it changed?"
+    /// check, downloading again only when it has. If the API can't be reached, the last good
+    /// bundle keeps rendering (checked again after another cache period).
+    /// </summary>
+    private async Task<TemplateBundleResponse> GetOrFetchBundleAsync(string templateId, CancellationToken ct)
+    {
+        var fresh = _cache.GetTemplate(templateId, _options.CacheDuration);
+        if (fresh != null) return fresh;
+
+        var stale = _cache.GetTemplateAnyAge(templateId);
+        if (stale != null)
+        {
+            var (detail, reachable) = await FetchTemplateDetailAsync(templateId, ct);
+            if (!reachable || (detail != null && detail.UpdatedAt <= stale.UpdatedAt))
+            {
+                _cache.ExtendTemplate(templateId);
+                return stale;
+            }
+        }
+
+        try
+        {
+            var bundle = await FetchBundleAsync(templateId, ct);
+            _cache.SetTemplate(templateId, bundle);
+            return bundle;
+        }
+        catch (Exception ex) when (stale != null && IsUnreachable(ex, ct))
+        {
+            _cache.ExtendTemplate(templateId);
+            return stale;
+        }
+    }
+
+    /// <summary>A network failure or timeout — not an answer from the API, and not the caller cancelling.</summary>
+    private static bool IsUnreachable(Exception ex, CancellationToken ct) =>
+        ex is HttpRequestException || (ex is TaskCanceledException && !ct.IsCancellationRequested);
+
+    /// <summary>The template's metadata for the freshness check. Reachable is false for network errors
+    /// and 5xx (keep the cached copy); a 4xx is an answer (re-fetch, which reports the real error).</summary>
+    private async Task<(TemplateApiListItem? Detail, bool Reachable)> FetchTemplateDetailAsync(string templateId, CancellationToken ct)
+    {
+        try
+        {
+            using var client = CreateClient();
+            var response = await client.GetAsync($"{_options.BaseUrl}/api/templates/{templateId}", ct);
+            if ((int)response.StatusCode >= 500) return (null, false);
+            if (!response.IsSuccessStatusCode) return (null, true);
+
+            var json = await response.Content.ReadAsStringAsync(ct);
+            return (JsonSerializer.Deserialize<TemplateApiListItem>(json, JsonOpts), true);
+        }
+        catch (Exception ex) when (IsUnreachable(ex, ct))
+        {
+            return (null, false);
+        }
+    }
+
+    private async Task<TemplateBundleResponse> FetchBundleAsync(string templateId, CancellationToken ct)
+    {
+        using var client = CreateClient();
+        var draftParam = _options.UseDraft ? "?draft=true" : "";
+        var response = await client.GetAsync(
+            $"{_options.BaseUrl}/api/templates/{templateId}/bundle{draftParam}", ct);
+        await EnsureSuccessAsync(response);
+
+        var json = await response.Content.ReadAsStringAsync(ct);
+        return JsonSerializer.Deserialize<TemplateBundleResponse>(json, JsonOpts)
+            ?? throw new RenderApiClientException("Failed to deserialize template bundle.");
+    }
+
+    private async Task<List<FilterListApiItem>> GetOrFetchFilterListsAsync(CancellationToken ct)
+    {
+        var cached = _cache.GetFilterLists(_options.CacheDuration);
+        if (cached != null)
+            return cached;
+
+        HttpResponseMessage response;
+        using var client = CreateClient();
+        try
+        {
+            response = await client.GetAsync($"{_options.BaseUrl}/api/filterlists", ct);
+        }
+        catch (Exception ex) when (IsUnreachable(ex, ct) && _cache.GetFilterListsAnyAge() is { } last)
+        {
+            _cache.SetFilterLists(last);   // keep using them; try again after another cache period
+            return last;
+        }
+        if ((int)response.StatusCode >= 500 && _cache.GetFilterListsAnyAge() is { } previous)
+        {
+            _cache.SetFilterLists(previous);
+            return previous;
+        }
+        await EnsureSuccessAsync(response);
+
+        var json = await response.Content.ReadAsStringAsync(ct);
+        var lists = JsonSerializer.Deserialize<List<FilterListApiItem>>(json, JsonOpts)
+            ?? new List<FilterListApiItem>();
+
+        _cache.SetFilterLists(lists);
+        return lists;
+    }
+
+    private TemplateBundleAlternative? SelectAlternative(
+        TemplateBundleResponse bundle,
+        string jsonData,
+        Dictionary<string, HashSet<string>>? listsLookup)
+    {
+        using var doc = JsonDocument.Parse(jsonData);
+        var data = doc.RootElement;
+
+        // Evaluate non-default alternatives in SortOrder; first match wins
+        foreach (var alt in bundle.Alternatives
+            .Where(a => a.SortOrder != 0 && !string.IsNullOrWhiteSpace(a.Filter))
+            .OrderBy(a => a.SortOrder))
+        {
+            try
+            {
+                if (_filterEvaluator.IsMatch(data, alt.Filter!, listsLookup))
+                    return alt;
+            }
+            catch
+            {
+                // Skip alternatives with invalid filter expressions
+            }
+        }
+
+        // Fallback to default alternative (SortOrder 0)
+        return bundle.Alternatives.OrderBy(a => a.SortOrder).FirstOrDefault();
+    }
+
+    private static Dictionary<string, HashSet<string>>? BuildListsLookup(List<FilterListApiItem> filterLists)
+    {
+        if (filterLists.Count == 0)
+            return null;
+
+        var lookup = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var list in filterLists)
+        {
+            lookup[list.Name] = new HashSet<string>(list.Items, StringComparer.OrdinalIgnoreCase);
+        }
+        return lookup;
+    }
+
+    private HttpClient CreateClient()
+    {
+        var client = _httpFactory.CreateClient("RenderApiClient");
+        client.DefaultRequestHeaders.Add("X-Api-Key", _options.ApiKey);
+        return client;
+    }
+
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            throw new RenderApiClientException(
+                $"API request failed with status {(int)response.StatusCode}: {body}",
+                (int)response.StatusCode);
+        }
+    }
+}
