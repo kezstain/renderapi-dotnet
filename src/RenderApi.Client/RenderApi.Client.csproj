@@ -11,7 +11,7 @@
   <!-- NuGet package: packed and pushed by the public repository's release workflow (.github/workflows/release.yml) -->
   <PropertyGroup>
     <PackageId>RenderApi.Client</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>RenderApi</Authors>
     <Company>RenderApi</Company>
     <Product>Render API</Product>

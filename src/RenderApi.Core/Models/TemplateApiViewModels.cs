@@ -167,17 +167,20 @@ public class TemplateBundleAlternative
     public List<PdfFieldMappingSnapshot>? FieldMappings { get; set; }
 }
 
-/// <summary>Request body for combined PDF rendering — a list of templates with their data models.</summary>
+/// <summary>Request body for combined PDF rendering — templates and ready-made PDFs, in order.</summary>
 public class CombinedRenderRequest
 {
-    /// <summary>Templates to render in order. The output PDF concatenates each rendered template.</summary>
+    /// <summary>
+    /// Items in output order. Each is either a template to render (<see cref="CombinedRenderItem.TemplateId"/>)
+    /// or a ready-made PDF included as it is (<see cref="CombinedRenderItem.Pdf"/>). At least one must be a template.
+    /// </summary>
     public List<CombinedRenderItem> Items { get; set; } = new List<CombinedRenderItem>();
 }
 
-/// <summary>A single template + data model to include in a combined render.</summary>
+/// <summary>One part of a combined render: a template + data model, or a ready-made PDF.</summary>
 public class CombinedRenderItem
 {
-    /// <summary>Encoded template ID (e.g. "gfwmcbiv"). Must be a PDF template.</summary>
+    /// <summary>Encoded template ID (e.g. "gfwmcbiv") of a PDF template. Leave empty for a ready-made PDF item.</summary>
     public string TemplateId { get; set; } = string.Empty;
 
     /// <summary>JSON data model for this template — merged into its fields/alternatives.</summary>
@@ -185,6 +188,40 @@ public class CombinedRenderItem
 
     /// <summary>If true, render this template's draft instead of its published version.</summary>
     public bool Draft { get; set; }
+
+    /// <summary>
+    /// A ready-made PDF to include as it is, instead of a template (base64 in JSON). Not filled
+    /// and not counted as a render. Max 10 MB.
+    /// </summary>
+    public byte[]? Pdf { get; set; }
+
+    /// <summary>
+    /// Which pages of this item to include, 1-based: "1-3,5", "4-" (to the end). Empty = all.
+    /// For a template, the pages of its rendered output.
+    /// </summary>
+    public string? Pages { get; set; }
+
+    /// <summary>Template items only: ready-made PDFs to add before, after or inside the rendered template.</summary>
+    public List<PdfAttachment>? Attachments { get; set; }
+}
+
+/// <summary>
+/// A ready-made PDF added to a rendered template — before it, after it (the default), or
+/// inserted after one of its pages. Not filled and not counted as a render.
+/// </summary>
+public class PdfAttachment
+{
+    /// <summary>The PDF (base64 in JSON). Max 10 MB.</summary>
+    public byte[]? Pdf { get; set; }
+
+    /// <summary>Which of its pages to include, 1-based: "1-3,5", "4-" (to the end). Empty = all.</summary>
+    public string? Pages { get; set; }
+
+    /// <summary>"before" or "after" (default) the rendered template. Ignored when <see cref="AfterPage"/> is set.</summary>
+    public string? Position { get; set; }
+
+    /// <summary>Insert after this page of the rendered template (after any page selection); 0 = before page 1.</summary>
+    public int? AfterPage { get; set; }
 }
 
 /// <summary>A named filter list used in alternative filter expressions.</summary>

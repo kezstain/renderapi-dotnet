@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0
+
+- `RenderPdfCombinedAsync`: render PDF templates and ready-made PDFs into one document. Items can
+  pick pages (`Pages = "1-3,5"`), and template items can carry `PdfAttachment`s placed before,
+  after or inside the rendered template (`AfterPage`).
+- Express combined renders: `ExpressRenderItem.Pages`, and `ExpressRenderItem.AsIs(...)` to include
+  a PDF without filling it (not counted as a render).
+
 ## 1.0.0
 
 First public release.

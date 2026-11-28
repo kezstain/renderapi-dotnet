@@ -21,6 +21,15 @@ internal sealed class RenderApiClient : IRenderApiClient
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    /// <summary>
+    /// For request bodies with optional parts: leaves out unset values — a ready-made PDF item's
+    /// empty <see cref="CombinedRenderItem.Data"/> can't be serialized at all.
+    /// </summary>
+    private static readonly JsonSerializerOptions RequestJsonOpts = new(JsonOpts)
+    {
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault
+    };
+
     public RenderApiClient(
         IHttpClientFactory httpFactory,
         IOptions<RenderApiClientOptions> options,
@@ -209,6 +218,8 @@ internal sealed class RenderApiClient : IRenderApiClient
         {
             AppendExpressItem(form, item.PdfBytes, item.JsonModel, item.Mappings, item.FileName,
                 pdfFieldName: "pdfs", modelFieldName: "models", mappingsFieldName: "mappings");
+            // A slot per item, like mappings, so positions line up
+            form.Add(new StringContent(item.Pages ?? string.Empty), "pages");
         }
 
         using var client = CreateClient();
@@ -218,6 +229,25 @@ internal sealed class RenderApiClient : IRenderApiClient
             var errorBody = await response.Content.ReadAsStringAsync(ct);
             throw new RenderApiClientException(
                 $"Express combined render failed ({(int)response.StatusCode}): {errorBody}",
+                (int)response.StatusCode);
+        }
+        return await response.Content.ReadAsByteArrayAsync(ct);
+    }
+
+    public async Task<byte[]> RenderPdfCombinedAsync(CombinedRenderRequest request, CancellationToken ct = default)
+    {
+        if (request?.Items == null || request.Items.Count == 0)
+            throw new RenderApiClientException("RenderPdfCombinedAsync requires at least one item.");
+
+        var json = JsonSerializer.Serialize(request, RequestJsonOpts);
+        using var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+        using var client = CreateClient();
+        using var response = await client.PostAsync($"{_options.BaseUrl}/api/templates/render-combined", content, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errorBody = await response.Content.ReadAsStringAsync(ct);
+            throw new RenderApiClientException(
+                $"Combined render failed ({(int)response.StatusCode}): {errorBody}",
                 (int)response.StatusCode);
         }
         return await response.Content.ReadAsByteArrayAsync(ct);

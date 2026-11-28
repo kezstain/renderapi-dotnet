@@ -50,12 +50,25 @@ public interface IRenderApiClient
         CancellationToken ct = default);
 
     /// <summary>
-    /// Render multiple PDFs inline and return them concatenated into a single document.
-    /// Each item carries its own PDF bytes + data model + optional mappings.
+    /// Render multiple PDFs inline and return them as one document. Each item carries its own
+    /// PDF bytes + data model + optional mappings and <see cref="ExpressRenderItem.Pages"/>;
+    /// <see cref="ExpressRenderItem.AsIs"/> includes a PDF without filling it (not counted as a render).
     /// </summary>
     Task<byte[]> RenderPdfExpressCombinedAsync(
         IEnumerable<ExpressRenderItem> items,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// Render PDF templates and ready-made PDFs into one document, in order (always by the API).
+    /// Items can pick pages, and template items can carry <see cref="PdfAttachment"/>s placed
+    /// before, after or inside the rendered template. Each template counts as one render.
+    /// </summary>
+    /// <remarks>
+    /// Has a default body only so that your own implementations of this interface (test fakes)
+    /// written before 1.1.0 still compile; the real client overrides it.
+    /// </remarks>
+    Task<byte[]> RenderPdfCombinedAsync(CombinedRenderRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement RenderPdfCombinedAsync.");
 
     /// <summary>
     /// Open an embed-widget editor session (PDF or HTML / text). Server-side only (it uses your API key):
@@ -134,9 +147,20 @@ public sealed record EmbedSessionRequest
     public EmbedSkinMode? Skins { get; init; }
 }
 
-/// <summary>One entry in a combined express render — a single PDF + its data model.</summary>
+/// <summary>
+/// One entry in a combined express render — a single PDF + its data model. An empty
+/// <see cref="JsonModel"/> includes the PDF as it is (see <see cref="AsIs"/>).
+/// </summary>
 public sealed record ExpressRenderItem(
     byte[] PdfBytes,
     string JsonModel,
     IEnumerable<PdfFieldMappingSnapshot>? Mappings = null,
-    string FileName = "form.pdf");
+    string FileName = "form.pdf")
+{
+    /// <summary>Which pages of this item's output to include, 1-based: "1-3,5", "4-" (to the end). Null = all.</summary>
+    public string? Pages { get; init; }
+
+    /// <summary>A ready-made PDF included as it is — not filled and not counted as a render.</summary>
+    public static ExpressRenderItem AsIs(byte[] pdfBytes, string? pages = null, string fileName = "document.pdf") =>
+        new(pdfBytes, string.Empty, null, fileName) { Pages = pages };
+}

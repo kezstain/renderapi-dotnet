@@ -192,6 +192,52 @@ public class RenderApiClientTests
         Assert.Equal(HttpMethod.Post, api.Requests.Single().Method);
     }
 
+    [Fact]
+    public async Task RenderPdfCombinedAsync_SendsTemplatesReadyMadePdfsAndAttachments()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/render-combined", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfCombinedAsync(new CombinedRenderRequest
+        {
+            Items =
+            [
+                new CombinedRenderItem { Pdf = [1, 2, 3], Pages = "1" },
+                new CombinedRenderItem
+                {
+                    TemplateId = "t1",
+                    Data = JsonDocument.Parse("""{"Name":"Jane"}""").RootElement,
+                    Attachments = [new PdfAttachment { Pdf = [4, 5], AfterPage = 2 }]
+                }
+            ]
+        });
+
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        var items = body.RootElement.GetProperty("items");
+        Assert.Equal("AQID", items[0].GetProperty("pdf").GetString());   // base64
+        Assert.Equal("1", items[0].GetProperty("pages").GetString());
+        Assert.False(items[0].TryGetProperty("data", out _));             // unset, not an error
+        Assert.Equal("Jane", items[1].GetProperty("data").GetProperty("Name").GetString());
+        Assert.Equal(2, items[1].GetProperty("attachments")[0].GetProperty("afterPage").GetInt32());
+    }
+
+    [Fact]
+    public async Task RenderPdfExpressCombinedAsync_SendsAPagesSlotPerItem()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/render/express-combined", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfExpressCombinedAsync(
+        [
+            ExpressRenderItem.AsIs([1], pages: "2-3"),
+            new ExpressRenderItem([2], """{"A":1}""")
+        ]);
+
+        var body = api.Bodies.Single();
+        Assert.Equal(2, body.Split("name=pages").Length - 1);
+        Assert.Contains("2-3", body);
+    }
+
     // ── Shared models ────────────────────────────────────────────────────────
 
     [Fact]
