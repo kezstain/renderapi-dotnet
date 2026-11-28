@@ -14,6 +14,11 @@ public interface IRenderApiClient
     /// <summary>Render a PDF template (always by the API).</summary>
     Task<byte[]> RenderPdfAsync(string templateId, string jsonData, CancellationToken ct = default);
 
+    /// <summary>Render a PDF template with a <paramref name="watermark"/> (e.g. "DRAFT") drawn across every page.</summary>
+    /// <remarks>Interface default only keeps implementations written before 1.3.0 compiling; the real client overrides it.</remarks>
+    Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfWatermark watermark, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement RenderPdfAsync with a watermark.");
+
     /// <summary>
     /// Evaluate a boolean template. Evaluated locally from a cached bundle by default, or by the
     /// API when <see cref="RenderApiClientOptions.RenderLocally"/> is false.
@@ -57,6 +62,23 @@ public interface IRenderApiClient
     Task<byte[]> RenderPdfExpressCombinedAsync(
         IEnumerable<ExpressRenderItem> items,
         CancellationToken ct = default);
+
+    /// <summary>Express render (see the overload without a watermark) with a watermark on every page.</summary>
+    Task<byte[]> RenderPdfExpressAsync(
+        byte[] pdfBytes,
+        string jsonModel,
+        PdfWatermark watermark,
+        IEnumerable<PdfFieldMappingSnapshot>? mappings = null,
+        string fileName = "form.pdf",
+        CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement RenderPdfExpressAsync with a watermark.");
+
+    /// <summary>Combined express render (see the overload without a watermark) with a watermark on every page.</summary>
+    Task<byte[]> RenderPdfExpressCombinedAsync(
+        IEnumerable<ExpressRenderItem> items,
+        PdfWatermark watermark,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement RenderPdfExpressCombinedAsync with a watermark.");
 
     /// <summary>
     /// Render PDF templates and ready-made PDFs into one document, in order (always by the API).

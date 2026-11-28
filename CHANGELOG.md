@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Watermarks: `PdfWatermark` (text, optional hex colour and opacity) drawn diagonally across every
+  page. `RenderPdfAsync`, `RenderPdfExpressAsync` and `RenderPdfExpressCombinedAsync` gain overloads
+  taking one; `CombinedRenderRequest.Watermark` marks a whole combined PDF and
+  `CombinedRenderItem.Watermark` just one item's pages.
+
 ## 1.2.0
 
 - `CombinedRenderRequest.Data`: one shared data model for every template in a combined render.

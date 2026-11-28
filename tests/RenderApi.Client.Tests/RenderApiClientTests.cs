@@ -251,6 +251,54 @@ public class RenderApiClientTests
     }
 
     [Fact]
+    public async Task RenderPdfAsync_WithWatermark_SendsItInTheQuery()
+    {
+        var api = new FakeApi().OnRender("pdf1", HttpStatusCode.OK, "%PDF-1.7", "application/pdf");
+        var client = CreateClient(api);
+
+        await client.RenderPdfAsync("pdf1", "{}", new PdfWatermark { Text = "DRAFT COPY", Color = "#CC0000", Opacity = 0.35 });
+
+        var query = api.Requests.Single().RequestUri!.Query;
+        Assert.Contains("watermark=DRAFT%20COPY", query);
+        Assert.Contains("watermarkColor=%23CC0000", query);
+        Assert.Contains("watermarkOpacity=0.35", query);
+    }
+
+    [Fact]
+    public async Task RenderPdfExpressCombinedAsync_WithWatermark_SendsSingleFields()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/render/express-combined", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfExpressCombinedAsync([new ExpressRenderItem([1], """{"A":1}""")],
+            new PdfWatermark { Text = "COPY" });
+
+        var body = api.Bodies.Single();
+        Assert.Contains("name=watermark", body);
+        Assert.Contains("COPY", body);
+        Assert.DoesNotContain("name=watermarkColor", body);
+    }
+
+    [Fact]
+    public async Task RenderPdfCombinedAsync_SendsWatermarksOnRequestAndItem()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/render-combined", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfCombinedAsync(new CombinedRenderRequest
+        {
+            Watermark = new PdfWatermark { Text = "CONFIDENTIAL" },
+            Items = [new CombinedRenderItem { TemplateId = "a", Watermark = new PdfWatermark { Text = "COPY", Opacity = 0.5 } }]
+        });
+
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        Assert.Equal("CONFIDENTIAL", body.RootElement.GetProperty("watermark").GetProperty("text").GetString());
+        var item = body.RootElement.GetProperty("items")[0].GetProperty("watermark");
+        Assert.Equal("COPY", item.GetProperty("text").GetString());
+        Assert.Equal(0.5, item.GetProperty("opacity").GetDouble());
+    }
+
+    [Fact]
     public async Task RenderPdfExpressCombinedAsync_SendsAPagesSlotPerItem()
     {
         var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/render/express-combined", "{}");

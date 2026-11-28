@@ -181,6 +181,9 @@ public class CombinedRenderRequest
     /// is used instead — or, when both are JSON objects, its top-level properties replace the shared ones.
     /// </summary>
     public System.Text.Json.JsonElement Data { get; set; }
+
+    /// <summary>Optional watermark drawn on every page of the combined PDF.</summary>
+    public PdfWatermark? Watermark { get; set; }
 }
 
 /// <summary>One part of a combined render: a template + data model, or a ready-made PDF.</summary>
@@ -212,6 +215,9 @@ public class CombinedRenderItem
 
     /// <summary>Template items only: ready-made PDFs to add before, after or inside the rendered template.</summary>
     public List<PdfAttachment>? Attachments { get; set; }
+
+    /// <summary>Optional watermark on this item's pages only (its attachments included).</summary>
+    public PdfWatermark? Watermark { get; set; }
 }
 
 /// <summary>

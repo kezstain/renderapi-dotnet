@@ -67,12 +67,19 @@ internal sealed class RenderApiClient : IRenderApiClient
             : _renderService.RenderWithSkin(alt.Content, alt.SkinContent, jsonData);
     }
 
-    public async Task<byte[]> RenderPdfAsync(string templateId, string jsonData, CancellationToken ct = default)
+    public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, CancellationToken ct = default) =>
+        RenderPdfCoreAsync(templateId, jsonData, null, ct);
+
+    public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfWatermark watermark, CancellationToken ct = default) =>
+        RenderPdfCoreAsync(templateId, jsonData, watermark ?? throw new ArgumentNullException(nameof(watermark)), ct);
+
+    private async Task<byte[]> RenderPdfCoreAsync(string templateId, string jsonData, PdfWatermark? watermark, CancellationToken ct)
     {
         // PDFs always render on the server.
         var http = CreateClient();
         var content = new StringContent(jsonData, System.Text.Encoding.UTF8, "application/json");
-        var response = await http.PostAsync($"{_options.BaseUrl}/api/templates/{templateId}/render", content, ct);
+        var response = await http.PostAsync(
+            $"{_options.BaseUrl}/api/templates/{templateId}/render{WatermarkQuery(watermark)}", content, ct);
 
         if (!response.IsSuccessStatusCode)
         {
@@ -182,16 +189,36 @@ internal sealed class RenderApiClient : IRenderApiClient
             ?? throw new RenderApiClientException("Empty model response.");
     }
 
-    public async Task<byte[]> RenderPdfExpressAsync(
+    public Task<byte[]> RenderPdfExpressAsync(
         byte[] pdfBytes,
         string jsonModel,
         IEnumerable<PdfFieldMappingSnapshot>? mappings = null,
         string fileName = "form.pdf",
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        RenderPdfExpressCoreAsync(pdfBytes, jsonModel, null, mappings, fileName, ct);
+
+    public Task<byte[]> RenderPdfExpressAsync(
+        byte[] pdfBytes,
+        string jsonModel,
+        PdfWatermark watermark,
+        IEnumerable<PdfFieldMappingSnapshot>? mappings = null,
+        string fileName = "form.pdf",
+        CancellationToken ct = default) =>
+        RenderPdfExpressCoreAsync(pdfBytes, jsonModel, watermark ?? throw new ArgumentNullException(nameof(watermark)),
+            mappings, fileName, ct);
+
+    private async Task<byte[]> RenderPdfExpressCoreAsync(
+        byte[] pdfBytes,
+        string jsonModel,
+        PdfWatermark? watermark,
+        IEnumerable<PdfFieldMappingSnapshot>? mappings,
+        string fileName,
+        CancellationToken ct)
     {
         using var form = new MultipartFormDataContent();
         AppendExpressItem(form, pdfBytes, jsonModel, mappings, fileName,
             pdfFieldName: "pdf", modelFieldName: "model", mappingsFieldName: "mappings");
+        AppendWatermark(form, watermark);
 
         using var client = CreateClient();
         var response = await client.PostAsync($"{_options.BaseUrl}/api/render/express", form, ct);
@@ -205,9 +232,21 @@ internal sealed class RenderApiClient : IRenderApiClient
         return await response.Content.ReadAsByteArrayAsync(ct);
     }
 
-    public async Task<byte[]> RenderPdfExpressCombinedAsync(
+    public Task<byte[]> RenderPdfExpressCombinedAsync(
         IEnumerable<ExpressRenderItem> items,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        RenderPdfExpressCombinedCoreAsync(items, null, ct);
+
+    public Task<byte[]> RenderPdfExpressCombinedAsync(
+        IEnumerable<ExpressRenderItem> items,
+        PdfWatermark watermark,
+        CancellationToken ct = default) =>
+        RenderPdfExpressCombinedCoreAsync(items, watermark ?? throw new ArgumentNullException(nameof(watermark)), ct);
+
+    private async Task<byte[]> RenderPdfExpressCombinedCoreAsync(
+        IEnumerable<ExpressRenderItem> items,
+        PdfWatermark? watermark,
+        CancellationToken ct)
     {
         var itemList = items?.ToList() ?? new List<ExpressRenderItem>();
         if (itemList.Count == 0)
@@ -221,6 +260,7 @@ internal sealed class RenderApiClient : IRenderApiClient
             // A slot per item, like mappings, so positions line up
             form.Add(new StringContent(item.Pages ?? string.Empty), "pages");
         }
+        AppendWatermark(form, watermark);
 
         using var client = CreateClient();
         var response = await client.PostAsync($"{_options.BaseUrl}/api/render/express-combined", form, ct);
@@ -296,6 +336,27 @@ internal sealed class RenderApiClient : IRenderApiClient
     }
 
     // ── Private helpers ──────────────────────────────────────────────────────
+
+    /// <summary>The render endpoint's watermark query string ("" for none).</summary>
+    private static string WatermarkQuery(PdfWatermark? watermark)
+    {
+        if (watermark == null) return "";
+        var q = "?watermark=" + Uri.EscapeDataString(watermark.Text);
+        if (watermark.Color != null) q += "&watermarkColor=" + Uri.EscapeDataString(watermark.Color);
+        if (watermark.Opacity is { } o)
+            q += "&watermarkOpacity=" + o.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return q;
+    }
+
+    /// <summary>The express endpoints' watermark form fields (single fields, not per item).</summary>
+    private static void AppendWatermark(MultipartFormDataContent form, PdfWatermark? watermark)
+    {
+        if (watermark == null) return;
+        form.Add(new StringContent(watermark.Text), "watermark");
+        if (watermark.Color != null) form.Add(new StringContent(watermark.Color), "watermarkColor");
+        if (watermark.Opacity is { } o)
+            form.Add(new StringContent(o.ToString(System.Globalization.CultureInfo.InvariantCulture)), "watermarkOpacity");
+    }
 
     /// <summary>Server-side render (POST /api/templates/{id}/render); throws on a non-success status.</summary>
     private async Task<HttpResponseMessage> PostRenderAsync(string templateId, string jsonData, CancellationToken ct)
