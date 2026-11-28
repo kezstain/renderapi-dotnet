@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+
+- `CombinedRenderRequest.Data`: one shared data model for every template in a combined render.
+  An item's own `Data` overrides it (when both are objects, field by field at the top level).
+
 ## 1.1.0
 
 - `RenderPdfCombinedAsync`: render PDF templates and ready-made PDFs into one document. Items can

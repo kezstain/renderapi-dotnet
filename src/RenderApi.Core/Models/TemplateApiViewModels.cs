@@ -175,6 +175,12 @@ public class CombinedRenderRequest
     /// or a ready-made PDF included as it is (<see cref="CombinedRenderItem.Pdf"/>). At least one must be a template.
     /// </summary>
     public List<CombinedRenderItem> Items { get; set; } = new List<CombinedRenderItem>();
+
+    /// <summary>
+    /// Optional shared data model for every template item. An item's own <see cref="CombinedRenderItem.Data"/>
+    /// is used instead — or, when both are JSON objects, its top-level properties replace the shared ones.
+    /// </summary>
+    public System.Text.Json.JsonElement Data { get; set; }
 }
 
 /// <summary>One part of a combined render: a template + data model, or a ready-made PDF.</summary>
@@ -183,7 +189,10 @@ public class CombinedRenderItem
     /// <summary>Encoded template ID (e.g. "gfwmcbiv") of a PDF template. Leave empty for a ready-made PDF item.</summary>
     public string TemplateId { get; set; } = string.Empty;
 
-    /// <summary>JSON data model for this template — merged into its fields/alternatives.</summary>
+    /// <summary>
+    /// JSON data model for this template. Leave unset to use the request's shared
+    /// <see cref="CombinedRenderRequest.Data"/>; set both (objects) to override some of its fields.
+    /// </summary>
     public System.Text.Json.JsonElement Data { get; set; }
 
     /// <summary>If true, render this template's draft instead of its published version.</summary>

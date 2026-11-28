@@ -222,6 +222,35 @@ public class RenderApiClientTests
     }
 
     [Fact]
+    public async Task RenderPdfCombinedAsync_SendsSharedDataOnce()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/render-combined", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfCombinedAsync(new CombinedRenderRequest
+        {
+            Data = JsonDocument.Parse("""{"Name":"Jane"}""").RootElement,
+            Items = [new CombinedRenderItem { TemplateId = "a" }, new CombinedRenderItem { TemplateId = "b" }]
+        });
+
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        Assert.Equal("Jane", body.RootElement.GetProperty("data").GetProperty("Name").GetString());
+        Assert.False(body.RootElement.GetProperty("items")[0].TryGetProperty("data", out _));
+    }
+
+    [Fact]
+    public async Task RenderPdfCombinedAsync_LeavesOutUnsetSharedData()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/render-combined", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfCombinedAsync(new CombinedRenderRequest { Items = [new CombinedRenderItem { TemplateId = "a" }] });
+
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        Assert.False(body.RootElement.TryGetProperty("data", out _));
+    }
+
+    [Fact]
     public async Task RenderPdfExpressCombinedAsync_SendsAPagesSlotPerItem()
     {
         var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/render/express-combined", "{}");
