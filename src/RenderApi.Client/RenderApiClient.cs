@@ -73,19 +73,30 @@ internal sealed class RenderApiClient : IRenderApiClient
     public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfWatermark watermark, CancellationToken ct = default) =>
         RenderPdfCoreAsync(templateId, jsonData, watermark ?? throw new ArgumentNullException(nameof(watermark)), ct);
 
-    private async Task<byte[]> RenderPdfCoreAsync(string templateId, string jsonData, PdfWatermark? watermark, CancellationToken ct)
+    public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfRenderOptions options, CancellationToken ct = default)
+    {
+        if (options == null) throw new ArgumentNullException(nameof(options));
+        return RenderPdfCoreAsync(templateId, jsonData, options.Watermark, ct, options.VersionId);
+    }
+
+    private async Task<byte[]> RenderPdfCoreAsync(string templateId, string jsonData, PdfWatermark? watermark, CancellationToken ct,
+        int? versionId = null)
     {
         // PDFs always render on the server.
-        var http = CreateClient();
-        var content = new StringContent(jsonData, System.Text.Encoding.UTF8, "application/json");
-        var response = await http.PostAsync(
-            $"{_options.BaseUrl}/api/templates/{templateId}/render{WatermarkQuery(watermark)}", content, ct);
+        var query = WatermarkQuery(watermark);
+        if (versionId is int v)
+            query += (query.Length == 0 ? "?" : "&") + "version=" + v.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        using var http = CreateClient();
+        using var content = new StringContent(jsonData, System.Text.Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync(
+            $"{_options.BaseUrl}/api/templates/{Uri.EscapeDataString(templateId)}/render{query}", content, ct);
 
         if (!response.IsSuccessStatusCode)
         {
             var errorBody = await response.Content.ReadAsStringAsync(ct);
             throw new RenderApiClientException(
-                $"PDF render API call failed ({(int)response.StatusCode}): {errorBody}");
+                $"PDF render API call failed ({(int)response.StatusCode}): {errorBody}", (int)response.StatusCode);
         }
 
         return await response.Content.ReadAsByteArrayAsync(ct);
@@ -188,14 +199,85 @@ internal sealed class RenderApiClient : IRenderApiClient
         (await SendAsync<TemplateApiDetail>(HttpMethod.Put, $"/api/templates/{Uri.EscapeDataString(templateId)}/skin",
             new { skinId = request.SkinId ?? "", request.AlternativeId, request.AllAlternatives }, ct))!;
 
-    /// <summary>A JSON request (body optional) whose JSON response is read as <typeparamref name="T"/> (null for no content).</summary>
-    private async Task<T?> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken ct)
+    public async Task<TemplateApiDetail> GetTemplateAsync(string templateId, CancellationToken ct = default) =>
+        (await SendAsync<TemplateApiDetail>(HttpMethod.Get, $"/api/templates/{Uri.EscapeDataString(templateId)}", null, ct))!;
+
+    public async Task<List<TemplateApiVersion>> ListTemplateVersionsAsync(string templateId, CancellationToken ct = default) =>
+        await SendAsync<List<TemplateApiVersion>>(HttpMethod.Get, $"/api/templates/{Uri.EscapeDataString(templateId)}/versions", null, ct)
+        ?? new List<TemplateApiVersion>();
+
+    public async Task<TemplateLayoutResponse> GetTemplateLayoutAsync(string templateId, int? alternativeId = null, int? versionId = null,
+        CancellationToken ct = default) =>
+        (await SendAsync<TemplateLayoutResponse>(HttpMethod.Get,
+            $"/api/templates/{Uri.EscapeDataString(templateId)}/layout{Query(("alternative", alternativeId), ("version", versionId))}", null, ct))!;
+
+    public async Task<TemplateLayoutResponse> SetTemplateLayoutAsync(string templateId, TemplateLayout layout, int? alternativeId = null,
+        CancellationToken ct = default) =>
+        (await SendAsync<TemplateLayoutResponse>(HttpMethod.Put,
+            $"/api/templates/{Uri.EscapeDataString(templateId)}/layout{Query(("alternative", alternativeId))}",
+            layout ?? throw new ArgumentNullException(nameof(layout)), ct, JsonOpts))!;
+
+    public async Task<TemplateLayoutResponse> CreatePdfTemplateAsync(CreatePdfTemplateRequest request, CancellationToken ct = default)
+    {
+        if (request == null) throw new ArgumentNullException(nameof(request));
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(request.Name), "name");
+        form.Add(PdfPart(request.PdfBytes), "pdf", request.PdfFileName);
+        if (request.JsonModel != null) form.Add(new StringContent(request.JsonModel), "jsonModel");
+        if (request.Layout != null) form.Add(new StringContent(JsonSerializer.Serialize(request.Layout, JsonOpts)), "layout");
+        if (request.Publish) form.Add(new StringContent("true"), "publish");
+        return (await SendContentAsync<TemplateLayoutResponse>(HttpMethod.Post, "/api/templates/pdf", form, ct))!;
+    }
+
+    public async Task<TemplateLayoutResponse> ReplaceTemplatePdfAsync(string templateId, byte[] pdfBytes, string fileName = "template.pdf",
+        int? alternativeId = null, CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        form.Add(PdfPart(pdfBytes ?? throw new ArgumentNullException(nameof(pdfBytes))), "pdf", fileName);
+        return (await SendContentAsync<TemplateLayoutResponse>(HttpMethod.Put,
+            $"/api/templates/{Uri.EscapeDataString(templateId)}/pdf{Query(("alternative", alternativeId))}", form, ct))!;
+    }
+
+    public async Task<TemplateApiDetail> PublishTemplateAsync(string templateId, CancellationToken ct = default) =>
+        (await SendAsync<TemplateApiDetail>(HttpMethod.Post, $"/api/templates/{Uri.EscapeDataString(templateId)}/publish", null, ct))!;
+
+    public async Task<TemplateApiDetail> UnpublishTemplateAsync(string templateId, CancellationToken ct = default) =>
+        (await SendAsync<TemplateApiDetail>(HttpMethod.Post, $"/api/templates/{Uri.EscapeDataString(templateId)}/unpublish", null, ct))!;
+
+    public Task DeleteTemplateAsync(string templateId, CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Delete, $"/api/templates/{Uri.EscapeDataString(templateId)}", null, ct);
+
+    private static ByteArrayContent PdfPart(byte[] pdfBytes)
+    {
+        var part = new ByteArrayContent(pdfBytes);
+        part.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        return part;
+    }
+
+    /// <summary>"?a=1&amp;b=2" from the parameters that have a value ("" when none do).</summary>
+    private static string Query(params (string Name, int? Value)[] parameters)
+    {
+        var parts = parameters.Where(p => p.Value.HasValue)
+            .Select(p => p.Name + "=" + p.Value!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList();
+        return parts.Count == 0 ? "" : "?" + string.Join("&", parts);
+    }
+
+    /// <summary>
+    /// A JSON request (body optional) whose JSON response is read as <typeparamref name="T"/> (null for no content).
+    /// <paramref name="bodyOptions"/>: how to write the body (default: leave out unset values).
+    /// </summary>
+    private Task<T?> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken ct,
+        JsonSerializerOptions? bodyOptions = null) =>
+        SendContentAsync<T>(method, path,
+            body == null ? null : new StringContent(JsonSerializer.Serialize(body, bodyOptions ?? RequestJsonOpts),
+                System.Text.Encoding.UTF8, "application/json"), ct);
+
+    /// <summary>A request with <paramref name="content"/> (JSON, multipart or none) whose JSON response is read as <typeparamref name="T"/>.</summary>
+    private async Task<T?> SendContentAsync<T>(HttpMethod method, string path, HttpContent? content, CancellationToken ct)
     {
         using var client = CreateClient();
         using var message = new HttpRequestMessage(method, $"{_options.BaseUrl}{path}");
-        if (body != null)
-            message.Content = new StringContent(JsonSerializer.Serialize(body, RequestJsonOpts),
-                System.Text.Encoding.UTF8, "application/json");
+        message.Content = content;
         var response = await client.SendAsync(message, ct);
         await EnsureSuccessAsync(response);
         if (response.StatusCode == System.Net.HttpStatusCode.NoContent) return default;

@@ -80,6 +80,60 @@ public interface IRenderApiClient
     Task<TemplateApiDetail> AssignSkinAsync(string templateId, AssignSkinRequest request, CancellationToken ct = default) =>
         throw new NotSupportedException($"{GetType().Name} doesn't implement AssignSkinAsync.");
 
+    // ── Templates and versions (1.5.0+) ──────────────────────────────────────
+    // Default bodies only so your own implementations of this interface (test fakes) still compile.
+
+    /// <summary>Get a template's details: status, lock, alternatives and the live version's id.</summary>
+    Task<TemplateApiDetail> GetTemplateAsync(string templateId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement GetTemplateAsync.");
+
+    /// <summary>A template's published versions, newest first; render one with <see cref="PdfRenderOptions.VersionId"/>.</summary>
+    Task<List<TemplateApiVersion>> ListTemplateVersionsAsync(string templateId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement ListTemplateVersionsAsync.");
+
+    /// <summary>
+    /// Render a PDF template with options: a pinned <see cref="PdfRenderOptions.VersionId"/> (what was
+    /// published then, even after later publishes) and / or a <see cref="PdfRenderOptions.Watermark"/>.
+    /// </summary>
+    Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfRenderOptions options, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement RenderPdfAsync with options.");
+
+    // ── PDF template management (1.5.0+, keys with "Allow template management") ──
+
+    /// <summary>
+    /// A PDF template's layout in points: page sizes, the PDF's form fields, and where values go.
+    /// The draft by default; <paramref name="versionId"/> for a published version's.
+    /// </summary>
+    Task<TemplateLayoutResponse> GetTemplateLayoutAsync(string templateId, int? alternativeId = null, int? versionId = null,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement GetTemplateLayoutAsync.");
+
+    /// <summary>Replace a PDF template's draft layout (publish to make it live).</summary>
+    Task<TemplateLayoutResponse> SetTemplateLayoutAsync(string templateId, TemplateLayout layout, int? alternativeId = null,
+        CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement SetTemplateLayoutAsync.");
+
+    /// <summary>Create a PDF template from a PDF, optionally with a layout, and optionally publish it.</summary>
+    Task<TemplateLayoutResponse> CreatePdfTemplateAsync(CreatePdfTemplateRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement CreatePdfTemplateAsync.");
+
+    /// <summary>Replace a PDF template's draft file; its form fields are read again and the layout is kept.</summary>
+    Task<TemplateLayoutResponse> ReplaceTemplatePdfAsync(string templateId, byte[] pdfBytes, string fileName = "template.pdf",
+        int? alternativeId = null, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement ReplaceTemplatePdfAsync.");
+
+    /// <summary>Publish a template's draft. The returned detail's <see cref="TemplateApiDetail.PublishedVersionId"/> is the new version.</summary>
+    Task<TemplateApiDetail> PublishTemplateAsync(string templateId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement PublishTemplateAsync.");
+
+    /// <summary>Unpublish a template: renders without draft or a version answer 422 until it's published again.</summary>
+    Task<TemplateApiDetail> UnpublishTemplateAsync(string templateId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement UnpublishTemplateAsync.");
+
+    /// <summary>Move a template to the recycle bin.</summary>
+    Task DeleteTemplateAsync(string templateId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement DeleteTemplateAsync.");
+
     /// <summary>List a PDF's form fields — the JSON property paths a render would fill. Doesn't count as a render.</summary>
     Task<List<PdfFormFieldApiItem>> GetPdfFormFieldsAsync(byte[] pdfBytes, string fileName = "form.pdf", CancellationToken ct = default);
 
@@ -207,6 +261,27 @@ public sealed record EmbedSessionRequest
 
     /// <summary>Text sessions: the skin control, up to the widget's setting (null = the widget's setting).</summary>
     public EmbedSkinMode? Skins { get; init; }
+}
+
+/// <summary>A new PDF template: the PDF, a name, and optionally a sample model, a layout and publishing.</summary>
+public sealed record CreatePdfTemplateRequest
+{
+    /// <summary>Template name (≤ 100 characters).</summary>
+    public required string Name { get; init; }
+
+    /// <summary>The PDF (max 10 MB).</summary>
+    public required byte[] PdfBytes { get; init; }
+
+    public string PdfFileName { get; init; } = "template.pdf";
+
+    /// <summary>A sample of the JSON object you'll render with (optional).</summary>
+    public string? JsonModel { get; init; }
+
+    /// <summary>Where values go (optional — read the page sizes and form fields from the response first, then set it).</summary>
+    public TemplateLayout? Layout { get; init; }
+
+    /// <summary>Publish straight away.</summary>
+    public bool Publish { get; init; }
 }
 
 /// <summary>

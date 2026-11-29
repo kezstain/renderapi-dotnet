@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.0
+
+- Template versions: `GetTemplateAsync` (`TemplateApiDetail.PublishedVersionId`),
+  `ListTemplateVersionsAsync`, and `RenderPdfAsync(id, json, new PdfRenderOptions { VersionId = … })`
+  to render exactly what was published then, even after later publishes. `CombinedRenderItem.Version`
+  does the same in a combined render.
+- PDF template management (needs an API key with template management): `CreatePdfTemplateAsync`,
+  `GetTemplateLayoutAsync` (the draft's, or a version's), `SetTemplateLayoutAsync`,
+  `ReplaceTemplatePdfAsync`, `PublishTemplateAsync`, `UnpublishTemplateAsync`, `DeleteTemplateAsync`,
+  with the layout types (`TemplateLayout`, `LayoutBox`, `TemplateLayoutResponse`…) in `RenderApi.Core.Models`.
+- `js/filter-expression.js`: filter expressions in JavaScript, for conditions in the browser.
+  Tested against the same cases as the C# evaluator (`tests/filter-expression-cases.json`).
+- `RenderPdfAsync` failures now carry `RenderApiClientException.StatusCode`.
+
 ## 1.4.0
 
 - Skin management (needs an API key with template management): `CreateSkinAsync`,

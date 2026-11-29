@@ -71,7 +71,17 @@ and their example test cases) and `InvalidateCache`.
 
 With an API key that has **Allow template management**: skin management — `CreateSkinAsync`,
 `UpdateSkinAsync`, `PublishSkinAsync`, `UnpublishSkinAsync`, `RevertSkinAsync`, `DeleteSkinAsync`,
-`GetSkinAsync` — and `AssignSkinAsync` to put a skin on a text template.
+`GetSkinAsync` — and `AssignSkinAsync` to put a skin on a text template; PDF templates —
+`CreatePdfTemplateAsync`, `GetTemplateLayoutAsync`, `SetTemplateLayoutAsync`, `ReplaceTemplatePdfAsync`,
+`PublishTemplateAsync`, `UnpublishTemplateAsync`, `DeleteTemplateAsync`.
+
+**Versions:** every publish is a version. `ListTemplateVersionsAsync` lists them and
+`RenderPdfAsync(id, json, new PdfRenderOptions { VersionId = id })` renders one exactly as it was
+published — keep the version id with a document someone has seen, and the final copy matches it.
+
+**Filter expressions in the browser:** `js/filter-expression.js` in this repository is the same
+language in JavaScript, for showing or hiding parts of a form as the user types. Check again on the
+server with `FilterExpressionEvaluator`.
 
 Failed API calls throw `RenderApiClientException` (with `StatusCode` when the API answered).
 

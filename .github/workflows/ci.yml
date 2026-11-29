@@ -23,3 +23,6 @@ jobs:
 
       - name: Test
         run: dotnet test RenderApi.Sdk.slnx -c Release
+
+      - name: Test the JavaScript filter evaluator
+        run: node --test js/filter-expression.test.js

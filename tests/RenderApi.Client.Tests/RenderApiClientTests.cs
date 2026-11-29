@@ -456,6 +456,147 @@ public class RenderApiClientTests
         Assert.Contains("filename=a.pdf", api.Bodies.Single());
     }
 
+    // ── Templates and versions ───────────────────────────────────────────────
+
+    [Fact]
+    public async Task RenderPdfAsync_WithAVersion_PinsIt()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/t1/render", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfAsync("t1", "{}", new PdfRenderOptions { VersionId = 42 });
+
+        Assert.Equal("?version=42", api.Requests.Single().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task RenderPdfAsync_WithAVersionAndAWatermark_SendsBoth()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/t1/render", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfAsync("t1", "{}", new PdfRenderOptions { VersionId = 7, Watermark = new PdfWatermark { Text = "COPY" } });
+
+        Assert.Equal("?watermark=COPY&version=7", api.Requests.Single().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task RenderPdfAsync_Failure_CarriesTheStatus()
+    {
+        var api = new FakeApi { FailWith = HttpStatusCode.BadRequest };
+        var client = CreateClient(api);
+
+        var ex = await Assert.ThrowsAsync<RenderApiClientException>(() =>
+            client.RenderPdfAsync("t1", "{}", new PdfRenderOptions { VersionId = 1 }));
+        Assert.Equal(400, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task ListTemplateVersionsAsync_ReadsThem()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Get, "/api/templates/t1/versions",
+            """[{"id":9,"publishedAt":"2026-11-29T01:00:00Z","publishedBy":"API key: Signing","isLive":true},{"id":4,"isLive":false}]""");
+        var client = CreateClient(api);
+
+        var versions = await client.ListTemplateVersionsAsync("t1");
+
+        Assert.Equal([9, 4], versions.Select(v => v.Id));
+        Assert.True(versions[0].IsLive);
+        Assert.Equal("API key: Signing", versions[0].PublishedBy);
+    }
+
+    [Fact]
+    public async Task GetTemplateLayoutAsync_ForAVersion_AsksForIt()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Get, "/api/templates/t1/layout",
+            """{"templateId":"t1","alternativeId":3,"versionId":9,"pages":[{"page":0,"width":595,"height":842}],"formFields":[{"name":"Agree","type":"Checkbox","page":0,"x":50,"y":700,"width":12,"height":12}],"layout":{"boxes":[{"path":"Sign.Customer","page":0,"x":300,"y":720,"width":200,"height":50}]}}""");
+        var client = CreateClient(api);
+
+        var layout = await client.GetTemplateLayoutAsync("t1", versionId: 9);
+
+        Assert.Equal("?version=9", api.Requests.Single().RequestUri!.Query);
+        Assert.Equal(9, layout.VersionId);
+        Assert.Equal("Checkbox", Assert.Single(layout.FormFields).Type);
+        Assert.Equal("Sign.Customer", Assert.Single(layout.Layout.Boxes).Path);
+        Assert.Equal(842, Assert.Single(layout.Pages).Height);
+    }
+
+    [Fact]
+    public async Task SetTemplateLayoutAsync_SendsZeroesToo()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Put, "/api/templates/t1/layout", """{"templateId":"t1"}""");
+        var client = CreateClient(api);
+
+        await client.SetTemplateLayoutAsync("t1", new TemplateLayout
+        {
+            Boxes = [new LayoutBox { Path = "Name", Page = 0, X = 0, Y = 10, Width = 100, Height = 20 }]
+        });
+
+        // Page 0 and x 0 are real positions, not "unset": they must reach the API
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        var box = body.RootElement.GetProperty("boxes")[0];
+        Assert.Equal(0, box.GetProperty("page").GetInt32());
+        Assert.Equal(0, box.GetProperty("x").GetSingle());
+    }
+
+    [Fact]
+    public async Task CreatePdfTemplateAsync_UploadsTheParts()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/pdf", """{"templateId":"t9","alternativeId":1}""");
+        var client = CreateClient(api);
+
+        var created = await client.CreatePdfTemplateAsync(new CreatePdfTemplateRequest
+        {
+            Name = "Lease", PdfBytes = [0x25, 0x50, 0x44, 0x46], PdfFileName = "lease.pdf", JsonModel = """{"Name":"Jane"}""",
+            Layout = new TemplateLayout { Fields = [new LayoutField { Name = "Tenant", Path = "Name" }] }, Publish = true
+        });
+
+        Assert.Equal("t9", created.TemplateId);
+        var body = api.Bodies.Single();
+        Assert.Contains("name=name", body);
+        Assert.Contains("filename=lease.pdf", body);
+        Assert.Contains("name=publish", body);
+        Assert.Contains("\"path\":\"Name\"", body);
+    }
+
+    [Fact]
+    public async Task PublishTemplateAsync_ReturnsTheNewVersion()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/t1/publish",
+            """{"id":"t1","isPublished":true,"publishedVersionId":12}""");
+        var client = CreateClient(api);
+
+        var detail = await client.PublishTemplateAsync("t1");
+
+        Assert.Equal(12, detail.PublishedVersionId);
+    }
+
+    [Fact]
+    public async Task DeleteTemplateAsync_AcceptsNoContent()
+    {
+        var api = new FakeApi().WithNoContent(HttpMethod.Delete, "/api/templates/t1");
+        var client = CreateClient(api);
+
+        await client.DeleteTemplateAsync("t1");
+
+        Assert.Equal(HttpMethod.Delete, api.Requests.Single().Method);
+    }
+
+    [Fact]
+    public async Task RenderPdfCombinedAsync_SendsAnItemsVersion()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/render-combined", "{}");
+        var client = CreateClient(api);
+
+        await client.RenderPdfCombinedAsync(new CombinedRenderRequest
+        {
+            Items = [new CombinedRenderItem { TemplateId = "t1", Version = 5 }]
+        });
+
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        Assert.Equal(5, body.RootElement.GetProperty("items")[0].GetProperty("version").GetInt32());
+    }
+
     // ── Registration ─────────────────────────────────────────────────────────
 
     [Fact]

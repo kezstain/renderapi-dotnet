@@ -70,6 +70,12 @@ public class TemplateApiDetail
     /// <summary>Last publish timestamp.</summary>
     public DateTime? PublishedAt { get; set; }
 
+    /// <summary>
+    /// The live version's ID, or null when the template isn't published. Pass it as
+    /// <c>version</c> to render exactly this version later, even after the template is published again.
+    /// </summary>
+    public int? PublishedVersionId { get; set; }
+
     /// <summary>Creation timestamp.</summary>
     public DateTime CreatedAt { get; set; }
 
@@ -203,6 +209,12 @@ public class CombinedRenderItem
 
     /// <summary>If true, render this template's draft instead of its published version.</summary>
     public bool Draft { get; set; }
+
+    /// <summary>
+    /// Render this published version (an ID from <c>GET /api/templates/{id}/versions</c>) instead of
+    /// the live one. Can't be combined with <see cref="Draft"/>.
+    /// </summary>
+    public int? Version { get; set; }
 
     /// <summary>
     /// A ready-made PDF to include as it is, instead of a template (base64 in JSON). Not filled

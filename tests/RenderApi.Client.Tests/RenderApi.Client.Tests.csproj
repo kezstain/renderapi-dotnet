@@ -25,4 +25,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Shared with the JavaScript evaluator's tests (js/filter-expression.test.js) -->
+    <None Include="..\filter-expression-cases.json" Link="filter-expression-cases.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
