@@ -69,6 +69,10 @@ PDF without storing a template), `CreateEmbedSessionAsync` (embeddable template 
 `ListTemplatesAsync`, `GetTemplateBundleAsync`, `ListSkinsAsync`, `GetPdfFormFieldsAsync`, `ListModelsAsync` / `GetModelAsync` (shared models
 and their example test cases) and `InvalidateCache`.
 
+With an API key that has **Allow template management**: skin management — `CreateSkinAsync`,
+`UpdateSkinAsync`, `PublishSkinAsync`, `UnpublishSkinAsync`, `RevertSkinAsync`, `DeleteSkinAsync`,
+`GetSkinAsync` — and `AssignSkinAsync` to put a skin on a text template.
+
 Failed API calls throw `RenderApiClientException` (with `StatusCode` when the API answered).
 
 Full API reference: the **API Keys** page in your portal links to the interactive docs and

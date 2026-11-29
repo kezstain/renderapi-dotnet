@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- Skin management (needs an API key with template management): `CreateSkinAsync`,
+  `UpdateSkinAsync`, `PublishSkinAsync`, `UnpublishSkinAsync`, `RevertSkinAsync`,
+  `DeleteSkinAsync`, `GetSkinAsync` (`SkinApiDetail`: draft and live content, versions, the
+  templates using it) and `ListSkinsAsync(includeUnpublished)`.
+- `AssignSkinAsync(templateId, AssignSkinRequest)`: set or remove the skin of a text template's
+  default alternative, one alternative or all of them.
+- `TemplateApiAlternative.SkinId` and `SkinApiItem.IsPublished`.
+
 ## 1.3.0
 
 - Watermarks: `PdfWatermark` (text, optional hex colour and opacity) drawn diagonally across every

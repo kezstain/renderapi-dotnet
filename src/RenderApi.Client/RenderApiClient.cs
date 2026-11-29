@@ -155,13 +155,52 @@ internal sealed class RenderApiClient : IRenderApiClient
         return JsonSerializer.Deserialize<List<ModelApiListItem>>(json, JsonOpts) ?? new List<ModelApiListItem>();
     }
 
-    public async Task<List<SkinApiItem>> ListSkinsAsync(CancellationToken ct = default)
+    public Task<List<SkinApiItem>> ListSkinsAsync(CancellationToken ct = default) => ListSkinsAsync(false, ct);
+
+    public async Task<List<SkinApiItem>> ListSkinsAsync(bool includeUnpublished, CancellationToken ct = default) =>
+        await SendAsync<List<SkinApiItem>>(HttpMethod.Get,
+            includeUnpublished ? "/api/skins?includeUnpublished=true" : "/api/skins", null, ct) ?? new List<SkinApiItem>();
+
+    public async Task<SkinApiDetail> GetSkinAsync(string skinId, CancellationToken ct = default) =>
+        (await SendAsync<SkinApiDetail>(HttpMethod.Get, $"/api/skins/{Uri.EscapeDataString(skinId)}", null, ct))!;
+
+    public async Task<SkinApiDetail> CreateSkinAsync(CreateSkinRequest request, CancellationToken ct = default) =>
+        (await SendAsync<SkinApiDetail>(HttpMethod.Post, "/api/skins", request, ct))!;
+
+    public async Task<SkinApiDetail> UpdateSkinAsync(string skinId, UpdateSkinRequest request, CancellationToken ct = default) =>
+        (await SendAsync<SkinApiDetail>(HttpMethod.Put, $"/api/skins/{Uri.EscapeDataString(skinId)}", request, ct))!;
+
+    public async Task<SkinApiDetail> PublishSkinAsync(string skinId, CancellationToken ct = default) =>
+        (await SendAsync<SkinApiDetail>(HttpMethod.Post, $"/api/skins/{Uri.EscapeDataString(skinId)}/publish", null, ct))!;
+
+    public async Task<SkinApiDetail> UnpublishSkinAsync(string skinId, bool force = false, CancellationToken ct = default) =>
+        (await SendAsync<SkinApiDetail>(HttpMethod.Post,
+            $"/api/skins/{Uri.EscapeDataString(skinId)}/unpublish{(force ? "?force=true" : "")}", null, ct))!;
+
+    public async Task<SkinApiDetail> RevertSkinAsync(string skinId, int versionId, CancellationToken ct = default) =>
+        (await SendAsync<SkinApiDetail>(HttpMethod.Post, $"/api/skins/{Uri.EscapeDataString(skinId)}/revert",
+            new { versionId }, ct))!;
+
+    public Task DeleteSkinAsync(string skinId, CancellationToken ct = default) =>
+        SendAsync<object>(HttpMethod.Delete, $"/api/skins/{Uri.EscapeDataString(skinId)}", null, ct);
+
+    public async Task<TemplateApiDetail> AssignSkinAsync(string templateId, AssignSkinRequest request, CancellationToken ct = default) =>
+        (await SendAsync<TemplateApiDetail>(HttpMethod.Put, $"/api/templates/{Uri.EscapeDataString(templateId)}/skin",
+            new { skinId = request.SkinId ?? "", request.AlternativeId, request.AllAlternatives }, ct))!;
+
+    /// <summary>A JSON request (body optional) whose JSON response is read as <typeparamref name="T"/> (null for no content).</summary>
+    private async Task<T?> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken ct)
     {
         using var client = CreateClient();
-        var response = await client.GetAsync($"{_options.BaseUrl}/api/skins", ct);
+        using var message = new HttpRequestMessage(method, $"{_options.BaseUrl}{path}");
+        if (body != null)
+            message.Content = new StringContent(JsonSerializer.Serialize(body, RequestJsonOpts),
+                System.Text.Encoding.UTF8, "application/json");
+        var response = await client.SendAsync(message, ct);
         await EnsureSuccessAsync(response);
+        if (response.StatusCode == System.Net.HttpStatusCode.NoContent) return default;
         var json = await response.Content.ReadAsStringAsync(ct);
-        return JsonSerializer.Deserialize<List<SkinApiItem>>(json, JsonOpts) ?? new List<SkinApiItem>();
+        return json.Length == 0 ? default : JsonSerializer.Deserialize<T>(json, JsonOpts);
     }
 
     public async Task<List<PdfFormFieldApiItem>> GetPdfFormFieldsAsync(

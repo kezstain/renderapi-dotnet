@@ -355,6 +355,95 @@ public class RenderApiClientTests
     }
 
     [Fact]
+    public async Task CreateSkinAsync_PostsTheSkinAndReadsTheDetail()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/skins",
+            """{"id":"s1","name":"Brand","draftContent":"<div>{{{body}}}</div>","isPublished":true,"versions":[{"id":7,"isLive":true}],"usedBy":[]}""");
+        var client = CreateClient(api);
+
+        var skin = await client.CreateSkinAsync(new CreateSkinRequest { Name = "Brand", Content = "<div>{{{body}}}</div>", Publish = true });
+
+        Assert.Equal("s1", skin.Id);
+        Assert.True(skin.IsPublished);
+        Assert.Equal(7, Assert.Single(skin.Versions).Id);
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        Assert.Equal("Brand", body.RootElement.GetProperty("name").GetString());
+        Assert.True(body.RootElement.GetProperty("publish").GetBoolean());
+    }
+
+    [Fact]
+    public async Task UpdateSkinAsync_SendsOnlyWhatChanges()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Put, "/api/skins/s1", """{"id":"s1","name":"New"}""");
+        var client = CreateClient(api);
+
+        await client.UpdateSkinAsync("s1", new UpdateSkinRequest { Name = "New" });
+
+        Assert.Equal("""{"name":"New"}""", api.Bodies.Single());
+    }
+
+    [Fact]
+    public async Task UnpublishSkinAsync_Force_AddsTheQuery()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/skins/s1/unpublish", """{"id":"s1"}""");
+        var client = CreateClient(api);
+
+        await client.UnpublishSkinAsync("s1", force: true);
+
+        Assert.Equal("?force=true", api.Requests.Single().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task DeleteSkinAsync_AcceptsNoContent()
+    {
+        var api = new FakeApi().WithNoContent(HttpMethod.Delete, "/api/skins/s1");
+        var client = CreateClient(api);
+
+        await client.DeleteSkinAsync("s1");
+
+        Assert.Equal(HttpMethod.Delete, api.Requests.Single().Method);
+    }
+
+    [Fact]
+    public async Task DeleteSkinAsync_InUse_ThrowsWithTheStatus()
+    {
+        var api = new FakeApi { FailWith = HttpStatusCode.Conflict };
+        var client = CreateClient(api);
+
+        var ex = await Assert.ThrowsAsync<RenderApiClientException>(() => client.DeleteSkinAsync("s1"));
+        Assert.Equal(409, ex.StatusCode);
+    }
+
+    [Fact]
+    public async Task AssignSkinAsync_NullSkinRemovesIt()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Put, "/api/templates/t1/skin",
+            """{"id":"t1","alternatives":[{"id":1,"isDefault":true,"skinId":null}]}""");
+        var client = CreateClient(api);
+
+        var detail = await client.AssignSkinAsync("t1", new AssignSkinRequest { SkinId = null, AllAlternatives = true });
+
+        Assert.Null(Assert.Single(detail.Alternatives).SkinId);
+        using var body = JsonDocument.Parse(api.Bodies.Single());
+        Assert.Equal("", body.RootElement.GetProperty("skinId").GetString());
+        Assert.True(body.RootElement.GetProperty("allAlternatives").GetBoolean());
+        Assert.False(body.RootElement.TryGetProperty("alternativeId", out _));
+    }
+
+    [Fact]
+    public async Task ListSkinsAsync_IncludeUnpublished_AsksForThem()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Get, "/api/skins",
+            """[{"id":"s1","name":"Draft one","content":"","isPublished":false}]""");
+        var client = CreateClient(api);
+
+        var skin = Assert.Single(await client.ListSkinsAsync(includeUnpublished: true));
+
+        Assert.False(skin.IsPublished);
+        Assert.Equal("?includeUnpublished=true", api.Requests.Single().RequestUri!.Query);
+    }
+
+    [Fact]
     public async Task GetPdfFormFieldsAsync_UploadsPdfAndReadsFields()
     {
         var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/render/express-fields",
@@ -454,6 +543,14 @@ public class RenderApiClientTests
             return this;
         }
 
+        private readonly HashSet<(HttpMethod, string)> _noContent = new();
+
+        public FakeApi WithNoContent(HttpMethod method, string path)
+        {
+            _noContent.Add((method, path));
+            return this;
+        }
+
         public FakeApi WithModel(string id, string name, params (string Name, string Json)[] examples)
         {
             _models[id] = new ModelApiDetail
@@ -478,6 +575,8 @@ public class RenderApiClientTests
             if (request.Content != null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(ct));
 
+            if (_noContent.Contains((request.Method, request.RequestUri!.AbsolutePath)))
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
             if (_fixed.TryGetValue((request.Method, request.RequestUri!.AbsolutePath), out var fixedJson))
                 return Json(fixedJson);
             var segments = request.RequestUri!.AbsolutePath.Trim('/').Split('/');

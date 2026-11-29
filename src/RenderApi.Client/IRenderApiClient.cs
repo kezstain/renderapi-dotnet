@@ -40,6 +40,46 @@ public interface IRenderApiClient
     /// <summary>List the company's published skins (wrappers for text templates) with their HTML.</summary>
     Task<List<SkinApiItem>> ListSkinsAsync(CancellationToken ct = default);
 
+    // ── Skin management (1.4.0+) ─────────────────────────────────────────────
+    // These need an API key with "Allow template management". They have default bodies only
+    // so that your own implementations of this interface (test fakes) still compile.
+
+    /// <summary>List skins; <paramref name="includeUnpublished"/> adds unpublished ones (management keys only).</summary>
+    Task<List<SkinApiItem>> ListSkinsAsync(bool includeUnpublished, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement ListSkinsAsync(includeUnpublished).");
+
+    /// <summary>Get a skin: draft and live HTML, published versions and the templates using it.</summary>
+    Task<SkinApiDetail> GetSkinAsync(string skinId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement GetSkinAsync.");
+
+    /// <summary>Create a skin. Its content must contain <c>{{{body}}}</c>; set <see cref="CreateSkinRequest.Publish"/> so templates can use it.</summary>
+    Task<SkinApiDetail> CreateSkinAsync(CreateSkinRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement CreateSkinAsync.");
+
+    /// <summary>Change a skin's name and / or draft HTML (publish to make it live).</summary>
+    Task<SkinApiDetail> UpdateSkinAsync(string skinId, UpdateSkinRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement UpdateSkinAsync.");
+
+    /// <summary>Publish a skin's draft: every template using it renders with it from now on.</summary>
+    Task<SkinApiDetail> PublishSkinAsync(string skinId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement PublishSkinAsync.");
+
+    /// <summary>Take a skin offline. Refused (409) while published templates use it, unless <paramref name="force"/>.</summary>
+    Task<SkinApiDetail> UnpublishSkinAsync(string skinId, bool force = false, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement UnpublishSkinAsync.");
+
+    /// <summary>Make an earlier published version live again (needs a plan with version history).</summary>
+    Task<SkinApiDetail> RevertSkinAsync(string skinId, int versionId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement RevertSkinAsync.");
+
+    /// <summary>Move a skin to the recycle bin. Refused (409) while any template uses it.</summary>
+    Task DeleteSkinAsync(string skinId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement DeleteSkinAsync.");
+
+    /// <summary>Set or remove the skin of a text template's alternatives (the draft — publish the template to make it live).</summary>
+    Task<TemplateApiDetail> AssignSkinAsync(string templateId, AssignSkinRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement AssignSkinAsync.");
+
     /// <summary>List a PDF's form fields — the JSON property paths a render would fill. Doesn't count as a render.</summary>
     Task<List<PdfFormFieldApiItem>> GetPdfFormFieldsAsync(byte[] pdfBytes, string fileName = "form.pdf", CancellationToken ct = default);
 

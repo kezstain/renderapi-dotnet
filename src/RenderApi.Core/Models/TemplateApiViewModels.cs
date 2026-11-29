@@ -100,6 +100,9 @@ public class TemplateApiAlternative
 
     /// <summary>True if this alternative has been published.</summary>
     public bool IsPublished { get; set; }
+
+    /// <summary>Text templates: the encoded ID of the skin the draft wraps its output in, or null.</summary>
+    public string? SkinId { get; set; }
 }
 
 /// <summary>Result of rendering a Boolean template.</summary>
@@ -330,6 +333,9 @@ public class SkinApiItem
 
     /// <summary>Last modification timestamp (UTC).</summary>
     public DateTime UpdatedAt { get; set; }
+
+    /// <summary>True when a version is live. Always true unless listed with <c>?includeUnpublished=true</c>.</summary>
+    public bool IsPublished { get; set; } = true;
 }
 
 /// <summary>A form field found in an uploaded PDF, from POST /api/render/express-fields.</summary>
