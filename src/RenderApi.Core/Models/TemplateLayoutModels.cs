@@ -231,4 +231,10 @@ public class PdfRenderOptions
 
     /// <summary>Text drawn diagonally across every page.</summary>
     public PdfWatermark? Watermark { get; set; }
+
+    /// <summary>
+    /// Refuse data that's missing fields of the template's JSON model instead of rendering them empty: the
+    /// render throws a <c>RenderApiClientException</c> (status 400) whose message lists each field. Recommended for data an AI model writes.
+    /// </summary>
+    public bool Strict { get; set; }
 }

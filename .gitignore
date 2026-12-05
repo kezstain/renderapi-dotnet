@@ -6,3 +6,10 @@ obj/
 *.suo
 TestResults/
 nupkgs/
+node_modules/
+node/dist/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+python/dist/

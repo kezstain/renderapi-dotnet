@@ -18,7 +18,8 @@ public class RenderApiClientOptions
     /// <summary>
     /// Where text and boolean templates are rendered. <c>true</c> (default): locally, from a
     /// cached template bundle — no API call per render, and local renders don't count towards
-    /// your plan's render allowance. <c>false</c>: every render calls the API
+    /// your plan's render allowance (each bundle download counts a tenth of a render; the bundle is
+    /// downloaded again only after the template changes). <c>false</c>: every render calls the API
     /// (<c>POST /api/templates/{id}/render</c>), so the result always reflects the latest
     /// published content. PDFs are always rendered by the API.
     /// </summary>

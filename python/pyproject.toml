@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "renderapi-client"
+dynamic = ["version"]
+description = "The official Python client for Render API: render PDF, text / HTML email and decision templates from JSON."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dependencies = ["httpx>=0.25,<1"]
+keywords = ["renderapi", "pdf", "templates", "email", "html-to-pdf", "ab-testing"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Typing :: Typed",
+  "Intended Audience :: Developers",
+]
+
+[project.urls]
+Homepage = "https://renderapi.com"
+Documentation = "https://renderapi.com/guides/node-python-clients"
+"API reference" = "https://renderapi.com/swagger"
+
+[project.optional-dependencies]
+test = ["pytest>=7", "anyio>=4"]
+
+[tool.hatch.version]
+path = "src/renderapi_client/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/renderapi_client"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

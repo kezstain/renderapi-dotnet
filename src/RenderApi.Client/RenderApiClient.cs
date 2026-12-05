@@ -44,12 +44,15 @@ internal sealed class RenderApiClient : IRenderApiClient
         _usageCollector = usageCollector;
     }
 
-    public async Task<string> RenderAsync(string templateId, string jsonData, CancellationToken ct = default)
+    public async Task<string> RenderAsync(string templateId, string jsonData, CancellationToken ct = default) =>
+        (await RenderWithVariantAsync(templateId, jsonData, ct)).Value;
+
+    public async Task<RenderOutput<string>> RenderWithVariantAsync(string templateId, string jsonData, CancellationToken ct = default)
     {
         if (!_options.RenderLocally)
         {
             using var response = await PostRenderAsync(templateId, jsonData, ct);
-            return await response.Content.ReadAsStringAsync(ct);
+            return new RenderOutput<string>(await response.Content.ReadAsStringAsync(ct), ReadVariant(response));
         }
 
         var bundle = await GetOrFetchBundleAsync(templateId, ct);
@@ -62,30 +65,37 @@ internal sealed class RenderApiClient : IRenderApiClient
 
         _usageCollector.Record(templateId, alt.Name, bundle.OutputType);
 
-        return string.IsNullOrEmpty(alt.SkinContent)
+        var text = string.IsNullOrEmpty(alt.SkinContent)
             ? _renderService.RenderText(alt.Content, jsonData)
             : _renderService.RenderWithSkin(alt.Content, alt.SkinContent, jsonData);
+        return new RenderOutput<string>(text, LocalVariant(alt));
     }
 
-    public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, CancellationToken ct = default) =>
-        RenderPdfCoreAsync(templateId, jsonData, null, ct);
+    public async Task<byte[]> RenderPdfAsync(string templateId, string jsonData, CancellationToken ct = default) =>
+        (await RenderPdfCoreAsync(templateId, jsonData, null, ct)).Value;
 
-    public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfWatermark watermark, CancellationToken ct = default) =>
-        RenderPdfCoreAsync(templateId, jsonData, watermark ?? throw new ArgumentNullException(nameof(watermark)), ct);
+    public async Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfWatermark watermark, CancellationToken ct = default) =>
+        (await RenderPdfCoreAsync(templateId, jsonData, watermark ?? throw new ArgumentNullException(nameof(watermark)), ct)).Value;
 
-    public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfRenderOptions options, CancellationToken ct = default)
+    public async Task<byte[]> RenderPdfAsync(string templateId, string jsonData, PdfRenderOptions options, CancellationToken ct = default)
     {
         if (options == null) throw new ArgumentNullException(nameof(options));
-        return RenderPdfCoreAsync(templateId, jsonData, options.Watermark, ct, options.VersionId);
+        return (await RenderPdfCoreAsync(templateId, jsonData, options.Watermark, ct, options.VersionId)).Value;
     }
 
-    private async Task<byte[]> RenderPdfCoreAsync(string templateId, string jsonData, PdfWatermark? watermark, CancellationToken ct,
-        int? versionId = null)
+    public Task<RenderOutput<byte[]>> RenderPdfWithVariantAsync(string templateId, string jsonData, PdfRenderOptions? options = null,
+        CancellationToken ct = default) =>
+        RenderPdfCoreAsync(templateId, jsonData, options?.Watermark, ct, options?.VersionId, options?.Strict ?? false);
+
+    private async Task<RenderOutput<byte[]>> RenderPdfCoreAsync(string templateId, string jsonData, PdfWatermark? watermark, CancellationToken ct,
+        int? versionId = null, bool strict = false)
     {
         // PDFs always render on the server.
         var query = WatermarkQuery(watermark);
         if (versionId is int v)
             query += (query.Length == 0 ? "?" : "&") + "version=" + v.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (strict)
+            query += (query.Length == 0 ? "?" : "&") + "strict=true";
 
         using var http = CreateClient();
         using var content = new StringContent(jsonData, System.Text.Encoding.UTF8, "application/json");
@@ -99,47 +109,67 @@ internal sealed class RenderApiClient : IRenderApiClient
                 $"PDF render API call failed ({(int)response.StatusCode}): {errorBody}", (int)response.StatusCode);
         }
 
-        return await response.Content.ReadAsByteArrayAsync(ct);
+        return new RenderOutput<byte[]>(await response.Content.ReadAsByteArrayAsync(ct), ReadVariant(response));
     }
 
-    public async Task<BooleanRenderResult> EvaluateAsync(string templateId, string jsonData, CancellationToken ct = default)
+    public async Task<BooleanRenderResult> EvaluateAsync(string templateId, string jsonData, CancellationToken ct = default) =>
+        (await EvaluateWithVariantAsync(templateId, jsonData, ct)).Value;
+
+    public async Task<RenderOutput<BooleanRenderResult>> EvaluateWithVariantAsync(string templateId, string jsonData, CancellationToken ct = default)
     {
         if (!_options.RenderLocally)
         {
             using var response = await PostRenderAsync(templateId, jsonData, ct);
             var json = await response.Content.ReadAsStringAsync(ct);
-            return JsonSerializer.Deserialize<BooleanRenderResult>(json, JsonOpts)
+            var parsed = JsonSerializer.Deserialize<BooleanRenderResult>(json, JsonOpts)
                 ?? throw new RenderApiClientException("Empty boolean render response.");
+            return new RenderOutput<BooleanRenderResult>(parsed, ReadVariant(response));
         }
 
         var bundle = await GetOrFetchBundleAsync(templateId, ct);
         var filterLists = await GetOrFetchFilterListsAsync(ct);
         var listsLookup = BuildListsLookup(filterLists);
 
-        using var doc = JsonDocument.Parse(jsonData);
-        var data = doc.RootElement;
-
-        foreach (var alt in bundle.Alternatives
-            .Where(a => a.SortOrder != 0 && !string.IsNullOrWhiteSpace(a.Filter))
-            .OrderBy(a => a.SortOrder))
+        // A decision without a published default answers false, so no first-alternative fallback here
+        var chosen = SelectAlternative(bundle, jsonData, listsLookup, fallbackToFirst: false);
+        if (chosen != null && chosen.SortOrder != 0)
         {
-            try
-            {
-                if (_filterEvaluator.IsMatch(data, alt.Filter!, listsLookup))
-                {
-                    _usageCollector.Record(templateId, alt.Name, bundle.OutputType);
-                    return new BooleanRenderResult { Result = true, MatchedRule = alt.Name };
-                }
-            }
-            catch
-            {
-                // Skip alternatives with invalid filters
-            }
+            _usageCollector.Record(templateId, chosen.Name, bundle.OutputType);
+            return new RenderOutput<BooleanRenderResult>(
+                new BooleanRenderResult { Result = true, MatchedRule = chosen.Name }, LocalVariant(chosen));
         }
 
         _usageCollector.Record(templateId, "Default", bundle.OutputType);
-        return new BooleanRenderResult { Result = false, MatchedRule = null };
+        return new RenderOutput<BooleanRenderResult>(
+            new BooleanRenderResult { Result = false, MatchedRule = null },
+            chosen == null ? null : LocalVariant(chosen));
     }
+
+    // ── Which alternative rendered ───────────────────────────────────────────
+
+    private const string AlternativeHeader = "X-RenderApi-Alternative";
+    private const string DefaultHeader = "X-RenderApi-Alternative-Default";
+    private const string VersionHeader = "X-RenderApi-Version";
+
+    /// <summary>The variant from a render response's headers; null from a server that doesn't send them.</summary>
+    private static RenderVariant? ReadVariant(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues(AlternativeHeader, out var names)) return null;
+        var variant = new RenderVariant { AlternativeName = Uri.UnescapeDataString(names.First()) };
+        if (response.Headers.TryGetValues(DefaultHeader, out var isDefault))
+            variant.IsDefault = string.Equals(isDefault.First(), "true", StringComparison.OrdinalIgnoreCase);
+        if (response.Headers.TryGetValues(VersionHeader, out var version))
+            variant.Version = version.First();
+        return variant;
+    }
+
+    /// <summary>The variant of a local render, from the cached bundle.</summary>
+    private RenderVariant LocalVariant(TemplateBundleAlternative alt) => new()
+    {
+        AlternativeName = alt.Name,
+        IsDefault = alt.IsDefault || alt.SortOrder == 0,
+        Version = _options.UseDraft ? "draft" : alt.VersionId?.ToString(System.Globalization.CultureInfo.InvariantCulture)
+    };
 
     public async Task<List<TemplateApiListItem>> ListTemplatesAsync(CancellationToken ct = default)
     {
@@ -175,6 +205,13 @@ internal sealed class RenderApiClient : IRenderApiClient
     public async Task<SkinApiDetail> GetSkinAsync(string skinId, CancellationToken ct = default) =>
         (await SendAsync<SkinApiDetail>(HttpMethod.Get, $"/api/skins/{Uri.EscapeDataString(skinId)}", null, ct))!;
 
+    public async Task<TemplateApiDetail> CreateTemplateAsync(CreateTemplateRequest request, CancellationToken ct = default) =>
+        (await SendAsync<TemplateApiDetail>(HttpMethod.Post, "/api/templates", request ?? throw new ArgumentNullException(nameof(request)), ct))!;
+
+    public async Task<TemplateApiDetail> UpdateTemplateAsync(string templateId, UpdateTemplateRequest request, CancellationToken ct = default) =>
+        (await SendAsync<TemplateApiDetail>(HttpMethod.Put, $"/api/templates/{Uri.EscapeDataString(templateId)}",
+            request ?? throw new ArgumentNullException(nameof(request)), ct))!;
+
     public async Task<SkinApiDetail> CreateSkinAsync(CreateSkinRequest request, CancellationToken ct = default) =>
         (await SendAsync<SkinApiDetail>(HttpMethod.Post, "/api/skins", request, ct))!;
 
@@ -205,6 +242,10 @@ internal sealed class RenderApiClient : IRenderApiClient
     public async Task<List<TemplateApiVersion>> ListTemplateVersionsAsync(string templateId, CancellationToken ct = default) =>
         await SendAsync<List<TemplateApiVersion>>(HttpMethod.Get, $"/api/templates/{Uri.EscapeDataString(templateId)}/versions", null, ct)
         ?? new List<TemplateApiVersion>();
+
+    public async Task<string> GetTemplateSchemaAsync(string templateId, bool draft = false, int? versionId = null, CancellationToken ct = default) =>
+        (await SendAsync<JsonElement>(HttpMethod.Get,
+            $"/api/templates/{Uri.EscapeDataString(templateId)}/schema{(draft ? "?draft=true" : Query(("version", versionId)))}", null, ct)).GetRawText();
 
     public async Task<TemplateLayoutResponse> GetTemplateLayoutAsync(string templateId, int? alternativeId = null, int? versionId = null,
         CancellationToken ct = default) =>
@@ -238,6 +279,33 @@ internal sealed class RenderApiClient : IRenderApiClient
             $"/api/templates/{Uri.EscapeDataString(templateId)}/pdf{Query(("alternative", alternativeId))}", form, ct))!;
     }
 
+    public async Task<TemplateApiDetail> CreateWordTemplateAsync(CreateWordTemplateRequest request, CancellationToken ct = default)
+    {
+        if (request == null) throw new ArgumentNullException(nameof(request));
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(request.Name), "name");
+        form.Add(DocxPart(request.DocxBytes), "docx", request.DocxFileName);
+        if (request.JsonModel != null) form.Add(new StringContent(request.JsonModel), "jsonModel");
+        if (request.Publish) form.Add(new StringContent("true"), "publish");
+        return (await SendContentAsync<TemplateApiDetail>(HttpMethod.Post, "/api/templates/word", form, ct))!;
+    }
+
+    public async Task<TemplateApiDetail> ReplaceTemplateWordAsync(string templateId, byte[] docxBytes, string fileName = "template.docx",
+        int? alternativeId = null, CancellationToken ct = default)
+    {
+        using var form = new MultipartFormDataContent();
+        form.Add(DocxPart(docxBytes ?? throw new ArgumentNullException(nameof(docxBytes))), "docx", fileName);
+        return (await SendContentAsync<TemplateApiDetail>(HttpMethod.Put,
+            $"/api/templates/{Uri.EscapeDataString(templateId)}/word{Query(("alternative", alternativeId))}", form, ct))!;
+    }
+
+    private static ByteArrayContent DocxPart(byte[] docxBytes)
+    {
+        var part = new ByteArrayContent(docxBytes ?? throw new ArgumentNullException(nameof(docxBytes)));
+        part.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        return part;
+    }
+
     public async Task<TemplateApiDetail> PublishTemplateAsync(string templateId, CancellationToken ct = default) =>
         (await SendAsync<TemplateApiDetail>(HttpMethod.Post, $"/api/templates/{Uri.EscapeDataString(templateId)}/publish", null, ct))!;
 
@@ -246,6 +314,48 @@ internal sealed class RenderApiClient : IRenderApiClient
 
     public Task DeleteTemplateAsync(string templateId, CancellationToken ct = default) =>
         SendAsync<object>(HttpMethod.Delete, $"/api/templates/{Uri.EscapeDataString(templateId)}", null, ct);
+
+    public async Task<TemplateUsageReport> GetTemplateUsageAsync(string? templateId = null, DateTime? from = null, DateTime? to = null, CancellationToken ct = default)
+    {
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(templateId)) query.Add("templateId=" + Uri.EscapeDataString(templateId));
+        if (from is { } f) query.Add("from=" + f.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        if (to is { } t) query.Add("to=" + t.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+        var path = "/api/usage/templates" + (query.Count > 0 ? "?" + string.Join("&", query) : "");
+        return (await SendAsync<TemplateUsageReport>(HttpMethod.Get, path, null, ct))!;
+    }
+
+    public async Task<List<FilterListApiItem>> ListFilterListsAsync(CancellationToken ct = default) =>
+        await SendAsync<List<FilterListApiItem>>(HttpMethod.Get, "/api/filterlists", null, ct) ?? new List<FilterListApiItem>();
+
+    public async Task<FilterListApiItem> GetFilterListAsync(string listId, CancellationToken ct = default) =>
+        (await SendAsync<FilterListApiItem>(HttpMethod.Get, $"/api/filterlists/{Uri.EscapeDataString(listId)}", null, ct))!;
+
+    // Changing a list drops the cached lists, so this client's local renders see the change at once
+
+    public async Task<FilterListApiItem> CreateFilterListAsync(CreateFilterListRequest request, CancellationToken ct = default) =>
+        ListsChanged((await SendAsync<FilterListApiItem>(HttpMethod.Post, "/api/filterlists",
+            request ?? throw new ArgumentNullException(nameof(request)), ct))!);
+
+    public async Task<FilterListApiItem> UpdateFilterListAsync(string listId, UpdateFilterListRequest request, CancellationToken ct = default) =>
+        ListsChanged((await SendAsync<FilterListApiItem>(HttpMethod.Put, $"/api/filterlists/{Uri.EscapeDataString(listId)}",
+            request ?? throw new ArgumentNullException(nameof(request)), ct))!);
+
+    public async Task<FilterListApiItem> ChangeFilterListItemsAsync(string listId, ChangeFilterListItemsRequest request, CancellationToken ct = default) =>
+        ListsChanged((await SendAsync<FilterListApiItem>(HttpMethod.Post, $"/api/filterlists/{Uri.EscapeDataString(listId)}/items",
+            request ?? throw new ArgumentNullException(nameof(request)), ct))!);
+
+    public async Task DeleteFilterListAsync(string listId, CancellationToken ct = default)
+    {
+        await SendAsync<object>(HttpMethod.Delete, $"/api/filterlists/{Uri.EscapeDataString(listId)}", null, ct);
+        _cache.InvalidateFilterLists();
+    }
+
+    private T ListsChanged<T>(T result)
+    {
+        _cache.InvalidateFilterLists();
+        return result;
+    }
 
     private static ByteArrayContent PdfPart(byte[] pdfBytes)
     {
@@ -426,6 +536,11 @@ internal sealed class RenderApiClient : IRenderApiClient
         if (request.JsonModel != null) form.Add(new StringContent(request.JsonModel), "jsonModel");
         if (request.Type == EmbedTemplateType.Text && request.TemplateId == null)
             form.Add(new StringContent("text"), "type");
+        if (request.Type == EmbedTemplateType.HtmlPdf && request.TemplateId == null)
+        {
+            form.Add(new StringContent("pdf"), "type");
+            form.Add(new StringContent("html"), "source");
+        }
         if (request.Content != null) form.Add(new StringContent(request.Content), "content");
         if (request.SkinId != null) form.Add(new StringContent(request.SkinId), "skinId");
         if (request.Skins != null) form.Add(new StringContent(request.Skins.Value.ToString().ToLowerInvariant()), "skins");
@@ -629,32 +744,28 @@ internal sealed class RenderApiClient : IRenderApiClient
         return lists;
     }
 
+    /// <summary>
+    /// The alternative to render, exactly as the server chooses (<see cref="AlternativeSelector"/>):
+    /// targeting by filter, then the template's A/B split, then the default. Without a published
+    /// default, the first alternative (as earlier versions of this client did) when
+    /// <paramref name="fallbackToFirst"/>.
+    /// </summary>
     private TemplateBundleAlternative? SelectAlternative(
         TemplateBundleResponse bundle,
         string jsonData,
-        Dictionary<string, HashSet<string>>? listsLookup)
+        Dictionary<string, HashSet<string>>? listsLookup,
+        bool fallbackToFirst = true)
     {
         using var doc = JsonDocument.Parse(jsonData);
         var data = doc.RootElement;
 
-        // Evaluate non-default alternatives in SortOrder; first match wins
-        foreach (var alt in bundle.Alternatives
-            .Where(a => a.SortOrder != 0 && !string.IsNullOrWhiteSpace(a.Filter))
-            .OrderBy(a => a.SortOrder))
-        {
-            try
-            {
-                if (_filterEvaluator.IsMatch(data, alt.Filter!, listsLookup))
-                    return alt;
-            }
-            catch
-            {
-                // Skip alternatives with invalid filter expressions
-            }
-        }
-
-        // Fallback to default alternative (SortOrder 0)
-        return bundle.Alternatives.OrderBy(a => a.SortOrder).FirstOrDefault();
+        return AlternativeSelector.Select(bundle.Alternatives, a => a.SortOrder, a => a.Filter, a => a.Share,
+                   data, bundle.SplitBy, bundle.Id, (_, filter) =>
+                   {
+                       try { return _filterEvaluator.IsMatch(data, filter, listsLookup); }
+                       catch { return false; }   // skip alternatives with invalid filter expressions
+                   })
+               ?? (fallbackToFirst ? bundle.Alternatives.OrderBy(a => a.SortOrder).FirstOrDefault() : null);
     }
 
     private static Dictionary<string, HashSet<string>>? BuildListsLookup(List<FilterListApiItem> filterLists)

@@ -46,6 +46,8 @@ internal sealed class TemplateCache
         _filterLists["_all"] = new CacheEntry<List<FilterListApiItem>>(lists);
     }
 
+    public void InvalidateFilterLists() => _filterLists.Clear();
+
     public void Invalidate(string? templateId = null)
     {
         if (templateId != null)

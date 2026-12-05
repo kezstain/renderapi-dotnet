@@ -560,6 +560,29 @@ public class RenderApiClientTests
     }
 
     [Fact]
+    public async Task WordTemplates_UploadTheDocx()
+    {
+        var api = new FakeApi()
+            .WithResponse(HttpMethod.Post, "/api/templates/word", """{"id":"w1","pdfSource":"word"}""")
+            .WithResponse(HttpMethod.Put, "/api/templates/w1/word", """{"id":"w1","pdfSource":"word"}""");
+        var client = CreateClient(api);
+
+        var created = await client.CreateWordTemplateAsync(new CreateWordTemplateRequest
+        {
+            Name = "Invoice", DocxBytes = [0x50, 0x4B, 0x03, 0x04], DocxFileName = "invoice.docx", Publish = true
+        });
+        await client.ReplaceTemplateWordAsync("w1", [0x50, 0x4B, 0x03, 0x04], "v2.docx", alternativeId: 3);
+
+        Assert.Equal("word", created.PdfSource);
+        Assert.Contains("name=docx", api.Bodies[0]);
+        Assert.Contains("filename=invoice.docx", api.Bodies[0]);
+        Assert.Contains("wordprocessingml", api.Bodies[0]);
+        Assert.DoesNotContain("name=jsonModel", api.Bodies[0]);
+        Assert.Contains("filename=v2.docx", api.Bodies[1]);
+        Assert.Contains(api.Requests, r => r.RequestUri!.PathAndQuery == "/api/templates/w1/word?alternative=3");
+    }
+
+    [Fact]
     public async Task PublishTemplateAsync_ReturnsTheNewVersion()
     {
         var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/t1/publish",
@@ -617,6 +640,288 @@ public class RenderApiClientTests
         Assert.True(new RenderApiClientOptions().RenderLocally);
     }
 
+    // ── Which alternative rendered (RenderOutput.Variant) ────────────────────
+
+    [Fact]
+    public async Task RenderWithVariantAsync_Local_ReportsTheChosenAlternativeAndItsVersion()
+    {
+        var vip = Alt("VIP", 1, ".Tier='VIP'", "Welcome back, {{Name}}");
+        vip.VersionId = 12;
+        var api = new FakeApi().WithBundle("tpl1", "Text", Alt("Default", 0, null, "Hi {{Name}}"), vip);
+        var client = CreateClient(api);
+
+        var output = await client.RenderWithVariantAsync("tpl1", """{"Name":"Jane","Tier":"VIP"}""");
+
+        Assert.Equal("Welcome back, Jane", output.Value);
+        Assert.Equal("VIP", output.Variant!.AlternativeName);
+        Assert.False(output.Variant.IsDefault);
+        Assert.Equal("12", output.Variant.Version);
+    }
+
+    [Fact]
+    public async Task RenderWithVariantAsync_Local_Draft_ReportsDraft()
+    {
+        var api = new FakeApi().WithBundle("tpl1", "Text", Alt("Default", 0, null, "Hi"));
+        var client = CreateClient(api, o => o.UseDraft = true);
+
+        var output = await client.RenderWithVariantAsync("tpl1", "{}");
+
+        Assert.True(output.Variant!.IsDefault);
+        Assert.Equal("draft", output.Variant.Version);
+    }
+
+    [Fact]
+    public async Task EvaluateWithVariantAsync_Local_NoMatch_ReportsTheDefault()
+    {
+        var api = new FakeApi().WithBundle("bool1", "Boolean",
+            Alt("Everyone else", 0, null, null),
+            Alt("Adults", 1, ".Age>=18", null));
+        var client = CreateClient(api);
+
+        var child = await client.EvaluateWithVariantAsync("bool1", """{"Age":12}""");
+        var adult = await client.EvaluateWithVariantAsync("bool1", """{"Age":30}""");
+
+        Assert.False(child.Value.Result);
+        Assert.Equal("Everyone else", child.Variant!.AlternativeName);
+        Assert.True(child.Variant.IsDefault);
+        Assert.Equal("Adults", adult.Variant!.AlternativeName);
+    }
+
+    [Fact]
+    public async Task RenderWithVariantAsync_Server_ReadsTheResponseHeaders()
+    {
+        var api = new FakeApi().OnRender("tpl1", HttpStatusCode.OK, "Hello", "text/plain",
+            ("X-RenderApi-Alternative", "Premium%20Customer"),
+            ("X-RenderApi-Alternative-Default", "false"),
+            ("X-RenderApi-Version", "42"));
+        var client = CreateClient(api, o => o.RenderLocally = false);
+
+        var output = await client.RenderWithVariantAsync("tpl1", "{}");
+
+        Assert.Equal("Hello", output.Value);
+        Assert.Equal("Premium Customer", output.Variant!.AlternativeName);   // decoded
+        Assert.False(output.Variant.IsDefault);
+        Assert.Equal("42", output.Variant.Version);
+    }
+
+    [Fact]
+    public async Task RenderWithVariantAsync_Server_WithoutHeaders_HasNoVariant()
+    {
+        var api = new FakeApi().OnRender("tpl1", HttpStatusCode.OK, "Hello", "text/plain");
+        var client = CreateClient(api, o => o.RenderLocally = false);
+
+        var output = await client.RenderWithVariantAsync("tpl1", "{}");
+
+        Assert.Equal("Hello", output.Value);
+        Assert.Null(output.Variant);
+    }
+
+    [Fact]
+    public async Task RenderPdfWithVariantAsync_ReadsTheResponseHeaders()
+    {
+        var api = new FakeApi().OnRender("pdf1", HttpStatusCode.OK, "%PDF-1.7", "application/pdf",
+            ("X-RenderApi-Alternative", "Default"),
+            ("X-RenderApi-Alternative-Default", "true"),
+            ("X-RenderApi-Version", "7"));
+        var client = CreateClient(api);
+
+        var output = await client.RenderPdfWithVariantAsync("pdf1", "{}", new PdfRenderOptions { VersionId = 7 });
+
+        Assert.Equal("%PDF-1.7", Encoding.ASCII.GetString(output.Value));
+        Assert.True(output.Variant!.IsDefault);
+        Assert.Equal("7", output.Variant.Version);
+        Assert.Equal("?version=7", api.Requests.Single().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task WithVariant_InterfaceDefaults_WrapThePlainMethods()
+    {
+        IRenderApiClient fake = new MinimalFake();
+
+        var text = await fake.RenderWithVariantAsync("t", "{}");
+        var decision = await fake.EvaluateWithVariantAsync("t", "{}");
+
+        Assert.Equal("text", text.Value);
+        Assert.Null(text.Variant);
+        Assert.True(decision.Value.Result);
+    }
+
+    /// <summary>An implementation written before 1.6.0: only the members that have no default body.</summary>
+    private sealed class MinimalFake : IRenderApiClient
+    {
+        public Task<string> RenderAsync(string templateId, string jsonData, CancellationToken ct = default) => Task.FromResult("text");
+        public Task<byte[]> RenderPdfAsync(string templateId, string jsonData, CancellationToken ct = default) => Task.FromResult(Array.Empty<byte>());
+        public Task<BooleanRenderResult> EvaluateAsync(string templateId, string jsonData, CancellationToken ct = default) =>
+            Task.FromResult(new BooleanRenderResult { Result = true });
+        public Task<List<TemplateApiListItem>> ListTemplatesAsync(CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<TemplateBundleResponse> GetTemplateBundleAsync(string templateId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<List<ModelApiListItem>> ListModelsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<ModelApiDetail> GetModelAsync(string modelId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<List<SkinApiItem>> ListSkinsAsync(CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<List<PdfFormFieldApiItem>> GetPdfFormFieldsAsync(byte[] pdfBytes, string fileName = "form.pdf", CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<byte[]> RenderPdfExpressAsync(byte[] pdfBytes, string jsonModel, IEnumerable<PdfFieldMappingSnapshot>? mappings = null, string fileName = "form.pdf", CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<byte[]> RenderPdfExpressCombinedAsync(IEnumerable<ExpressRenderItem> items, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<EmbedSessionResponse> CreateEmbedSessionAsync(EmbedSessionRequest request, CancellationToken ct = default) => throw new NotImplementedException();
+        public void InvalidateCache(string? templateId = null) { }
+    }
+
+    // ── A/B split (local, same rules as the server) ──────────────────────────
+
+    [Fact]
+    public async Task RenderAsync_Local_SplitsEveryoneTargetingDidntClaim()
+    {
+        var b = Alt("B", 2, null, "B for {{CustomerId}}");
+        b.Share = 100;
+        var api = new FakeApi().WithBundle("tpl1", "Text",
+            Alt("Default", 0, null, "Default"),
+            Alt("VIP", 1, ".Tier='VIP'", "VIP"),
+            b);
+        api.Bundle("tpl1").SplitBy = ".CustomerId";
+        var client = CreateClient(api);
+
+        Assert.Equal("VIP", await client.RenderAsync("tpl1", """{"Tier":"VIP","CustomerId":"c1"}"""));   // targeting first
+        Assert.Equal("B for c1", await client.RenderAsync("tpl1", """{"CustomerId":"c1"}"""));         // then the split
+        Assert.Equal("Default", await client.RenderAsync("tpl1", """{"Name":"no id"}"""));              // no id: default
+    }
+
+    [Fact]
+    public async Task EvaluateAsync_Local_ShareIsAGradualRollout()
+    {
+        var rollout = Alt("New checkout", 1, null, null);
+        rollout.Share = 30;
+        var api = new FakeApi().WithBundle("bool1", "Boolean", Alt("Default", 0, null, null), rollout);
+        api.Bundle("bool1").SplitBy = ".UserId";
+        var client = CreateClient(api);
+
+        var yes = 0;
+        for (var i = 0; i < 2_000; i++)
+            if ((await client.EvaluateAsync("bool1", $$"""{"UserId":"u{{i}}"}""")).Result) yes++;
+
+        Assert.InRange(yes, 500, 700);   // about 30%
+        Assert.False((await client.EvaluateAsync("bool1", "{}")).Result);   // nobody to split: false
+    }
+
+    // ── Template management: create / update (text, boolean, PDF designed in HTML) ──
+
+    [Fact]
+    public async Task CreateTemplateAsync_PostsTheRequestIncludingAZeroMargin()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates",
+            """{"id":"newHtml","name":"Invoice","outputType":"Pdf","pdfSource":"html","pageSetup":{"paper":"Letter","marginTop":0}}""");
+        var client = CreateClient(api);
+
+        var created = await client.CreateTemplateAsync(new CreateTemplateRequest
+        {
+            Name = "Invoice", Type = "pdf", Source = "html", Content = "<h1>{{InvoiceId}}</h1>",
+            PageSetup = new TemplatePageSetup { Paper = "Letter", MarginTop = 0, Footer = "Page {page} of {pages}" }
+        });
+
+        Assert.Equal("html", created.PdfSource);
+        Assert.Equal("Letter", created.PageSetup!.Paper);
+        var body = JsonDocument.Parse(api.Bodies.Single()).RootElement;
+        Assert.Equal("html", body.GetProperty("source").GetString());
+        Assert.Equal(0, body.GetProperty("pageSetup").GetProperty("marginTop").GetDouble());   // sent, not dropped as a default
+        Assert.Equal("Page {page} of {pages}", body.GetProperty("pageSetup").GetProperty("footer").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateTemplateAsync_PutsOnlyWhatChanges()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Put, "/api/templates/tpl1", """{"id":"tpl1","name":"Invoice"}""");
+        var client = CreateClient(api);
+
+        await client.UpdateTemplateAsync("tpl1", new UpdateTemplateRequest { Content = "<p>new</p>" });
+
+        var body = JsonDocument.Parse(api.Bodies.Single()).RootElement;
+        Assert.Equal("<p>new</p>", body.GetProperty("content").GetString());
+        Assert.False(body.TryGetProperty("pageSetup", out _));   // left out: the server keeps the stored setup
+        Assert.False(body.TryGetProperty("name", out _));
+    }
+
+    [Fact]
+    public async Task StrictPdfRenders_AskTheServerToCheckTheData()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/templates/t1/render", "%PDF-1.7");
+        await CreateClient(api).RenderPdfWithVariantAsync("t1", "{}", new PdfRenderOptions { Strict = true, VersionId = 7 });
+        Assert.Equal("?version=7&strict=true", api.Requests.Single().RequestUri!.Query);
+    }
+
+    [Fact]
+    public async Task HtmlPdfEmbedSessions_AskForAPdfDesignedInHtml()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Post, "/api/embed-sessions",
+            """{"embedUrl":"https://x/embed/ret_1","templateId":"t9","createdTemplate":true,"origin":"https://app.test"}""");
+
+        await CreateClient(api).CreateEmbedSessionAsync(new EmbedSessionRequest
+        {
+            WidgetId = "wid_1", Actor = "jane", Name = "Quote", JsonModel = "{}", Type = EmbedTemplateType.HtmlPdf
+        });
+
+        var body = api.Bodies.Single();
+        Assert.Contains("name=type", body);
+        Assert.Contains("pdf", body);
+        Assert.Contains("name=source", body);
+        Assert.Contains("html", body);
+    }
+
+    [Fact]
+    public async Task TemplateSchema_IsTheJsonSchemaText()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Get, "/api/templates/t1/schema", """{"type":"object","required":["Name"]}""");
+        var schema = await CreateClient(api).GetTemplateSchemaAsync("t1", draft: true);
+        Assert.Equal("?draft=true", api.Requests.Single().RequestUri!.Query);
+        Assert.Contains("\"required\"", schema);
+    }
+
+    // ── Usage per alternative ────────────────────────────────────────────────
+
+    [Fact]
+    public async Task TemplateUsage_AsksForTheRange_AndReadsEachAlternativesShare()
+    {
+        var api = new FakeApi().WithResponse(HttpMethod.Get, "/api/usage/templates",
+            """{"from":"2026-11-01T00:00:00","to":"2026-11-30T00:00:00","templates":[{"id":"t1","name":"Welcome","outputType":"Text","renders":4,"alternatives":[{"name":"B","renders":3,"api":3,"client":0,"percent":75.0},{"name":"Default","renders":1,"api":0,"client":1,"percent":25.0}]}]}""");
+
+        var report = await CreateClient(api).GetTemplateUsageAsync("t1", new DateTime(2026, 11, 1), new DateTime(2026, 11, 30));
+
+        Assert.Equal("?templateId=t1&from=2026-11-01&to=2026-11-30", api.Requests.Single().RequestUri!.Query);
+        var template = Assert.Single(report.Templates);
+        Assert.Equal(["B", "Default"], template.Alternatives.Select(a => a.Name));
+        Assert.Equal(75.0m, template.Alternatives[0].Percent);
+        Assert.Equal(1, template.Alternatives[1].Client);
+    }
+
+    // ── Filter list management ───────────────────────────────────────────────
+
+    [Fact]
+    public async Task ChangingAFilterList_PostsTheChange_AndLocalRendersSeeItAtOnce()
+    {
+        var api = new FakeApi()
+            .WithBundle("t1", "Text", Alt("Default", 0, null, "standard"), Alt("Vip", 1, ".Email @= 'VIP'", "vip"))
+            .WithResponse(HttpMethod.Post, "/api/filterlists/l1/items", """{"id":"l1","name":"VIP","items":["ann@x.com"]}""");
+        api.ListsJson = """[{"id":"l1","name":"VIP","items":[]}]""";
+        var client = CreateClient(api);
+
+        Assert.Equal("standard", await client.RenderAsync("t1", """{"Email":"ann@x.com"}"""));
+
+        api.ListsJson = """[{"id":"l1","name":"VIP","items":["ann@x.com"]}]""";
+        var saved = await client.ChangeFilterListItemsAsync("l1", new ChangeFilterListItemsRequest { Add = ["ann@x.com"] });
+
+        Assert.Equal(["ann@x.com"], saved.Items);
+        var body = JsonDocument.Parse(api.Bodies.Single()).RootElement;
+        Assert.Equal("ann@x.com", body.GetProperty("add")[0].GetString());
+        Assert.False(body.TryGetProperty("remove", out _));
+        // The cached lists were dropped, so this render fetched them again rather than waiting 5 minutes
+        Assert.Equal("vip", await client.RenderAsync("t1", """{"Email":"ann@x.com"}"""));
+    }
+
+    [Fact]
+    public async Task FilterLists_AreListedWithTheirIds()
+    {
+        var api = new FakeApi { ListsJson = """[{"id":"l1","name":"VIP","items":["a"]}]""" };
+        var lists = await CreateClient(api).ListFilterListsAsync();
+        Assert.Equal("l1", lists.Single().Id);
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private static TemplateBundleAlternative Alt(string name, int sortOrder, string? filter, string? content) => new()
@@ -656,7 +961,7 @@ public class RenderApiClientTests
     private sealed class FakeApi : HttpMessageHandler
     {
         private readonly Dictionary<string, TemplateBundleResponse> _bundles = new();
-        private readonly Dictionary<string, (HttpStatusCode Status, string Body, string ContentType)> _renders = new();
+        private readonly Dictionary<string, (HttpStatusCode Status, string Body, string ContentType, (string Name, string Value)[] Headers)> _renders = new();
 
         public List<HttpRequestMessage> Requests { get; } = new();
 
@@ -664,6 +969,11 @@ public class RenderApiClientTests
         public bool Down { get; set; }
         public HttpStatusCode? FailWith { get; set; }
         public List<string> Bodies { get; } = new();
+
+        /// <summary>What GET /api/filterlists answers.</summary>
+        public string ListsJson { get; set; } = "[]";
+
+        public TemplateBundleResponse Bundle(string id) => _bundles[id];
 
         public FakeApi WithBundle(string id, string outputType, params TemplateBundleAlternative[] alternatives)
         {
@@ -702,9 +1012,10 @@ public class RenderApiClientTests
             return this;
         }
 
-        public FakeApi OnRender(string id, HttpStatusCode status, string body, string contentType)
+        public FakeApi OnRender(string id, HttpStatusCode status, string body, string contentType,
+            params (string Name, string Value)[] headers)
         {
-            _renders[id] = (status, body, contentType);
+            _renders[id] = (status, body, contentType, headers);
             return this;
         }
 
@@ -722,8 +1033,8 @@ public class RenderApiClientTests
                 return Json(fixedJson);
             var segments = request.RequestUri!.AbsolutePath.Trim('/').Split('/');
             // api/filterlists
-            if (segments is ["api", "filterlists"])
-                return Json("[]");
+            if (segments is ["api", "filterlists"] && request.Method == HttpMethod.Get)
+                return Json(ListsJson);
             // api/templates/{id}/bundle
             if (segments is ["api", "templates", var bundleId, "bundle"] && _bundles.TryGetValue(bundleId, out var bundle))
                 return Json(JsonSerializer.Serialize(bundle));
@@ -736,10 +1047,15 @@ public class RenderApiClientTests
             // api/templates/{id}/render
             if (request.Method == HttpMethod.Post && segments is ["api", "templates", var renderId, "render"]
                 && _renders.TryGetValue(renderId, out var render))
-                return new HttpResponseMessage(render.Status)
+            {
+                var response = new HttpResponseMessage(render.Status)
                 {
                     Content = new StringContent(render.Body, Encoding.UTF8, render.ContentType)
                 };
+                foreach (var (name, value) in render.Headers)
+                    response.Headers.Add(name, value);
+                return response;
+            }
 
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }

@@ -6,7 +6,8 @@ and audience targeting.
 
 - **Text and boolean templates** render **locally** from a cached template bundle — no API
   round trip per render, and local renders don't count towards your plan's render
-  allowance. Prefer the API? Set `RenderLocally = false`.
+  allowance (each bundle download counts a tenth of a render; it's downloaded again only
+  after the template changes). Prefer the API? Set `RenderLocally = false`.
 - **PDF templates** always render via the API.
 
 Targets .NET 8 and .NET 10.
@@ -60,6 +61,49 @@ public class OrderMailer(IRenderApiClient renderApi)
         byte[] pdf = await renderApi.RenderPdfAsync("eNn1pTmZ", json);
     }
 }
+```
+
+### Which alternative rendered
+
+For A/B tests and audits, the `…WithVariantAsync` methods also say which alternative the filters
+picked and which published version it came from:
+
+```csharp
+var output = await renderApi.RenderWithVariantAsync("gfwmcbiv", json);
+string body = output.Value;
+if (output.Variant is { } v)   // null only from a server or fake that can't tell
+    experiments.LogExposure("order_email", v.AlternativeName, v.Version);   // "Premium Customer", "42"
+```
+
+Also `RenderPdfWithVariantAsync(id, json, options)` and `EvaluateWithVariantAsync(id, json)`.
+
+### Create a PDF designed in HTML
+
+With an API key that has template management switched on:
+
+```csharp
+var template = await renderApi.CreateTemplateAsync(new CreateTemplateRequest
+{
+    Name = "Statement",
+    Type = "pdf", Source = "html",
+    Content = "<h1>Statement for {{CustomerName}}</h1>{{#each Lines}}<p>{{Date}} {{Amount}}</p>{{/each}}",
+    PageSetup = new TemplatePageSetup { Paper = "A4", Footer = "Page {page} of {pages}" },
+    Publish = true
+});
+byte[] pdf = await renderApi.RenderPdfAsync(template.Id, json);
+```
+
+`CreateTemplateAsync` / `UpdateTemplateAsync` also create and change text and boolean templates.
+
+### Keep a targeting list in step
+
+Filters can check a named list (`.Email @= 'VIP customers'`). Sync it from your own system with a
+template-management key — the change is live at once:
+
+```csharp
+var vip = (await renderApi.ListFilterListsAsync()).Single(l => l.Name == "VIP customers");
+await renderApi.UpdateFilterListAsync(vip.Id, new UpdateFilterListRequest { Items = vipEmails });      // replace all
+await renderApi.ChangeFilterListItemsAsync(vip.Id, new ChangeFilterListItemsRequest { Add = ["ann@example.com"] });
 ```
 
 Template ids are the short ids shown in the portal (or from `ListTemplatesAsync()`).

@@ -28,6 +28,26 @@ public interface IRenderApiClient
     /// <summary>List the templates your API key can access.</summary>
     Task<List<TemplateApiListItem>> ListTemplatesAsync(CancellationToken ct = default);
 
+    // Which alternative rendered (1.6.0). Like RenderAsync / RenderPdfAsync / EvaluateAsync, plus
+    // RenderOutput.Variant: the alternative the filters picked and the version it came from. Log it
+    // to record which variant someone saw. The default bodies keep your own implementations (test
+    // fakes) compiling: they return the plain result with a null Variant; the real client overrides them.
+
+    /// <summary>Render a text/email template and say which alternative rendered (locally or by the API, as <see cref="RenderAsync"/>).</summary>
+    async Task<RenderOutput<string>> RenderWithVariantAsync(string templateId, string jsonData, CancellationToken ct = default) =>
+        new(await RenderAsync(templateId, jsonData, ct), null);
+
+    /// <summary>Render a PDF template, with optional <paramref name="options"/>, and say which alternative rendered.</summary>
+    async Task<RenderOutput<byte[]>> RenderPdfWithVariantAsync(string templateId, string jsonData, PdfRenderOptions? options = null,
+        CancellationToken ct = default) =>
+        new(options == null
+            ? await RenderPdfAsync(templateId, jsonData, ct)
+            : await RenderPdfAsync(templateId, jsonData, options, ct), null);
+
+    /// <summary>Evaluate a boolean template and say which alternative (rule, or the default) decided it.</summary>
+    async Task<RenderOutput<BooleanRenderResult>> EvaluateWithVariantAsync(string templateId, string jsonData, CancellationToken ct = default) =>
+        new(await EvaluateAsync(templateId, jsonData, ct), null);
+
     /// <summary>Get a template's full bundle (content, skins, alternatives), using the cache.</summary>
     Task<TemplateBundleResponse> GetTemplateBundleAsync(string templateId, CancellationToken ct = default);
 
@@ -92,6 +112,15 @@ public interface IRenderApiClient
         throw new NotSupportedException($"{GetType().Name} doesn't implement ListTemplateVersionsAsync.");
 
     /// <summary>
+    /// The template's JSON model as a JSON Schema (draft 2020-12, as text): the data a render expects, with
+    /// every field required — e.g. the structured-output schema for an AI model that writes the data.
+    /// <paramref name="draft"/>: the draft's model; <paramref name="versionId"/>: a published version's.
+    /// <c>RenderApi.Core.Services.JsonModelSchema</c> makes the same schema from any JSON model.
+    /// </summary>
+    Task<string> GetTemplateSchemaAsync(string templateId, bool draft = false, int? versionId = null, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement GetTemplateSchemaAsync.");
+
+    /// <summary>
     /// Render a PDF template with options: a pinned <see cref="PdfRenderOptions.VersionId"/> (what was
     /// published then, even after later publishes) and / or a <see cref="PdfRenderOptions.Watermark"/>.
     /// </summary>
@@ -122,6 +151,31 @@ public interface IRenderApiClient
         int? alternativeId = null, CancellationToken ct = default) =>
         throw new NotSupportedException($"{GetType().Name} doesn't implement ReplaceTemplatePdfAsync.");
 
+    /// <summary>
+    /// Create a PDF template designed in Word: a .docx with merge fields (<c>Customer.Name</c>, a
+    /// <c>TableStart:Items</c> … <c>TableEnd:Items</c> row per item). Without a JSON model, one is built from
+    /// the fields. Renders fill the fields and return a PDF.
+    /// </summary>
+    Task<TemplateApiDetail> CreateWordTemplateAsync(CreateWordTemplateRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement CreateWordTemplateAsync.");
+
+    /// <summary>Replace a Word template's draft .docx (publish to make it live).</summary>
+    Task<TemplateApiDetail> ReplaceTemplateWordAsync(string templateId, byte[] docxBytes, string fileName = "template.docx",
+        int? alternativeId = null, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement ReplaceTemplateWordAsync.");
+
+    /// <summary>
+    /// Create a text, boolean, or PDF-designed-in-HTML template (<c>Type = "pdf", Source = "html"</c>), with
+    /// its alternatives or rules, A/B split and, for HTML PDFs, page setup. Needs a key with template
+    /// management. (A PDF from a file: <see cref="CreatePdfTemplateAsync"/>.)
+    /// </summary>
+    Task<TemplateApiDetail> CreateTemplateAsync(CreateTemplateRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement CreateTemplateAsync.");
+
+    /// <summary>Change a template's draft: properties left null keep what's there (publish to make it live).</summary>
+    Task<TemplateApiDetail> UpdateTemplateAsync(string templateId, UpdateTemplateRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement UpdateTemplateAsync.");
+
     /// <summary>Publish a template's draft. The returned detail's <see cref="TemplateApiDetail.PublishedVersionId"/> is the new version.</summary>
     Task<TemplateApiDetail> PublishTemplateAsync(string templateId, CancellationToken ct = default) =>
         throw new NotSupportedException($"{GetType().Name} doesn't implement PublishTemplateAsync.");
@@ -133,6 +187,37 @@ public interface IRenderApiClient
     /// <summary>Move a template to the recycle bin.</summary>
     Task DeleteTemplateAsync(string templateId, CancellationToken ct = default) =>
         throw new NotSupportedException($"{GetType().Name} doesn't implement DeleteTemplateAsync.");
+
+    /// <summary>
+    /// Renders per template and alternative between two UTC dates (inclusive; default the last 30 days, at
+    /// most 366): how an A/B test's traffic split. Starter, Growth and Business plans.
+    /// </summary>
+    Task<TemplateUsageReport> GetTemplateUsageAsync(string? templateId = null, DateTime? from = null, DateTime? to = null, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement GetTemplateUsageAsync.");
+
+    /// <summary>The company's filter lists with their ids and values.</summary>
+    Task<List<FilterListApiItem>> ListFilterListsAsync(CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement ListFilterListsAsync.");
+
+    /// <summary>One filter list.</summary>
+    Task<FilterListApiItem> GetFilterListAsync(string listId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement GetFilterListAsync.");
+
+    /// <summary>Create a filter list (needs a key with template management, not scoped to templates).</summary>
+    Task<FilterListApiItem> CreateFilterListAsync(CreateFilterListRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement CreateFilterListAsync.");
+
+    /// <summary>Rename a filter list and / or replace all its values. Live at once — lists aren't versioned.</summary>
+    Task<FilterListApiItem> UpdateFilterListAsync(string listId, UpdateFilterListRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement UpdateFilterListAsync.");
+
+    /// <summary>Add and / or remove some of a filter list's values (ignoring case). Live at once.</summary>
+    Task<FilterListApiItem> ChangeFilterListItemsAsync(string listId, ChangeFilterListItemsRequest request, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement ChangeFilterListItemsAsync.");
+
+    /// <summary>Move a filter list to the recycle bin. Refused (409) while a template's filter uses it.</summary>
+    Task DeleteFilterListAsync(string listId, CancellationToken ct = default) =>
+        throw new NotSupportedException($"{GetType().Name} doesn't implement DeleteFilterListAsync.");
 
     /// <summary>List a PDF's form fields — the JSON property paths a render would fill. Doesn't count as a render.</summary>
     Task<List<PdfFormFieldApiItem>> GetPdfFormFieldsAsync(byte[] pdfBytes, string fileName = "form.pdf", CancellationToken ct = default);
@@ -202,7 +287,9 @@ public enum EmbedTemplateType
     /// <summary>A PDF template (send <see cref="EmbedSessionRequest.PdfBytes"/>).</summary>
     Pdf,
     /// <summary>An HTML / text template (emails, notifications).</summary>
-    Text
+    Text,
+    /// <summary>A PDF designed in HTML and CSS (no PDF file): edited in the code editor with a page setup and PDF preview.</summary>
+    HtmlPdf
 }
 
 /// <summary>How the widget's HTML / text editor handles skins (the wrapper around the content).</summary>
@@ -261,6 +348,24 @@ public sealed record EmbedSessionRequest
 
     /// <summary>Text sessions: the skin control, up to the widget's setting (null = the widget's setting).</summary>
     public EmbedSkinMode? Skins { get; init; }
+}
+
+/// <summary>A new PDF template designed in Word: the .docx, a name, and optionally a sample model and publishing.</summary>
+public sealed record CreateWordTemplateRequest
+{
+    /// <summary>Template name (≤ 100 characters).</summary>
+    public required string Name { get; init; }
+
+    /// <summary>The Word document (.docx, max 10 MB).</summary>
+    public required byte[] DocxBytes { get; init; }
+
+    public string DocxFileName { get; init; } = "template.docx";
+
+    /// <summary>A sample of the JSON object you'll render with (optional: built from the merge fields when left out).</summary>
+    public string? JsonModel { get; init; }
+
+    /// <summary>Publish straight away.</summary>
+    public bool Publish { get; init; }
 }
 
 /// <summary>A new PDF template: the PDF, a name, and optionally a sample model, a layout and publishing.</summary>

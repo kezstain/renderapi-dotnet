@@ -1,0 +1,28 @@
+{
+  "name": "@renderapi/client",
+  "version": "1.0.0",
+  "description": "The official Node.js client for Render API: render PDF, text / HTML email and decision templates from JSON.",
+  "keywords": ["renderapi", "pdf", "templates", "email", "handlebars", "html-to-pdf", "a/b testing"],
+  "homepage": "https://renderapi.com/guides/node-python-clients",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist", "README.md", "CHANGELOG.md"],
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "build": "tsc",
+    "test": "node --test \"test/*.test.ts\"",
+    "prepublishOnly": "npm run build && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}

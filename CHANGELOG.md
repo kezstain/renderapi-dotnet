@@ -1,5 +1,61 @@
 # Changelog
 
+## 1.6.0
+
+- Docs: downloading a template bundle for local rendering now counts a tenth of a render against the
+  plan (the local renders themselves stay free; the client downloads again only after a change).
+
+- PDF templates designed in Word: `CreateWordTemplateAsync(CreateWordTemplateRequest)` uploads a .docx with
+  merge fields (the JSON model is built from them when you don't send one), `ReplaceTemplateWordAsync` swaps
+  the document. `TemplateApiDetail.PdfSource` is `"word"` for them.
+
+- Combined renders take pictures: `CombinedRenderItem.Images` (PNG / JPEG as base64 or data: URIs, one page
+  each, laid out by `ImageLayout`) and the same on `PdfAttachment`. A request of only pictures makes a PDF too.
+
+- Embed sessions for PDFs designed in HTML: `EmbedTemplateType.HtmlPdf` creates one (the widget opens
+  its code editor with a page setup and a PDF preview); existing ones open with `TemplateId`.
+
+- `GetTemplateSchemaAsync(templateId, draft, versionId)`: the template's JSON model as a JSON Schema
+  (draft 2020-12), e.g. for an AI model's structured output. `RenderApi.Core.Services.JsonModelSchema`
+  makes the same schema from any JSON model.
+
+- `PdfRenderOptions.Strict`: the server checks the data against the template's JSON model and refuses
+  it (`RenderApiClientException`, status 400) naming each missing or misshapen field, instead of
+  rendering them empty. `RenderApi.Core.Services.JsonModelCheck` is the same check, for your own use.
+
+- `GetTemplateUsageAsync(templateId?, from?, to?)`: renders per template and alternative, with each
+  alternative's share — how an A/B test's traffic split (`TemplateUsageReport`; Starter, Growth and Business plans).
+
+- Filter list management: `ListFilterListsAsync`, `GetFilterListAsync`, and with a template-management
+  key `CreateFilterListAsync(CreateFilterListRequest)`, `UpdateFilterListAsync(id, UpdateFilterListRequest)`
+  (rename / replace all values), `ChangeFilterListItemsAsync(id, ChangeFilterListItemsRequest)` (add /
+  remove some) and `DeleteFilterListAsync`. `FilterListApiItem.Id` is new. A change clears the client's
+  cached lists, so its local renders use the new values straight away.
+
+- Template management for text, boolean and PDF-designed-in-HTML templates (needs an API key with
+  template management): `CreateTemplateAsync(CreateTemplateRequest)` and
+  `UpdateTemplateAsync(id, UpdateTemplateRequest)`, with `AlternativeRequest`, `RuleRequest` and
+  `TemplatePageSetup` (paper, orientation, margins in mm, header / footer with `{page}` / `{pages}`)
+  in `RenderApi.Core.Models`. A PDF designed in HTML is `Type = "pdf", Source = "html"`.
+  `TemplateApiDetail.PdfSource` (`"upload"` / `"html"`) and `TemplateApiDetail.PageSetup` show it.
+
+- Which alternative rendered: `RenderWithVariantAsync`, `RenderPdfWithVariantAsync(id, json, options)`
+  and `EvaluateWithVariantAsync` return a `RenderOutput<T>` — the output plus `Variant`
+  (`RenderVariant`: `AlternativeName`, `IsDefault`, `Version` — a published version id or `"draft"`).
+  Log it to record which variant someone saw, e.g. as an exposure in your experiment platform.
+  Local renders report it from the cached bundle; server renders from the API's
+  `X-RenderApi-Alternative` / `-Default` / `-Version` headers. `Variant` is null from a server
+  that doesn't send them yet, and from your own `IRenderApiClient` implementations (the new
+  methods have default bodies that wrap the plain ones, so existing fakes still compile).
+- `TemplateBundleAlternative.VersionId`: the published template version an alternative's content
+  comes from (null in a draft bundle).
+- A/B split: local renders and decisions now follow a template's split the way the server does —
+  filters first, then alternatives with a share (`TemplateBundleAlternative.Share`) divide everyone
+  else by `TemplateBundleResponse.SplitBy`, else the default. The shared rules are public in
+  `RenderApi.Core.Services`: `AlternativeSelector` and `TrafficSplit` (the sticky bucket: FNV-1a of
+  `templateId + ":" + value`, trimmed and lower-cased, mod 100). `TemplateApiDetail.SplitBy` and
+  `TemplateApiAlternative.Share` show a template's split.
+
 ## 1.5.0
 
 - Template versions: `GetTemplateAsync` (`TemplateApiDetail.PublishedVersionId`),

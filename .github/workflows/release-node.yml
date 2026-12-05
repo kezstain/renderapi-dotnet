@@ -1,0 +1,45 @@
+# Runs in the public SDK repository. A node-v<version> tag (pushed by the internal repo's
+# sdk-release workflow) tests, builds and publishes @renderapi/client to npm with provenance.
+# Publishes with npm Trusted Publishing (no stored token): the package's settings on npmjs.com
+# trust this repository's release-node.yml.
+name: Release (Node.js)
+
+on:
+  push:
+    tags: [ 'node-v*' ]
+
+permissions:
+  contents: write   # create the GitHub release
+  id-token: write   # OIDC token for npm Trusted Publishing and provenance
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: node
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Version
+        id: version
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#node-v}" >> "$GITHUB_OUTPUT"
+
+      - run: npm install --no-audit --no-fund
+      - run: npm version "${{ steps.version.outputs.version }}" --no-git-tag-version --allow-same-version
+      - run: npm run build
+      - run: npm test
+
+      - name: Publish to npm
+        run: npm publish --provenance --access public
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "See [node/CHANGELOG.md](node/CHANGELOG.md)."

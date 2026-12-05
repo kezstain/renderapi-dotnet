@@ -277,6 +277,31 @@ public sealed class FilterExpressionEvaluator : IFilterExpressionEvaluator
     /// <summary>".Name" then any of ".Name" / "[n]" — no empty segments, indexers are numbers.</summary>
     private static bool IsValidPath(string path) => PathSegments(path) != null;
 
+    /// <summary>A property path in filter syntax (<c>.CustomerId</c>, <c>.Customer.Email</c>, <c>.Items[0].Sku</c>).</summary>
+    internal static bool IsValidPropertyPath(string path) => PathSegments(path) != null;
+
+    /// <summary>The element at <paramref name="path"/> in <paramref name="data"/>; false when the path is malformed or missing.</summary>
+    internal static bool TryResolveElement(JsonElement data, string path, out JsonElement value)
+    {
+        value = data;
+        var segments = PathSegments(path);
+        if (segments == null) return false;
+        foreach (var segment in segments)
+        {
+            if (segment is string name)
+            {
+                if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty(name, out value)) return false;
+            }
+            else
+            {
+                var index = (int)segment;
+                if (value.ValueKind != JsonValueKind.Array || index >= value.GetArrayLength()) return false;
+                value = value[index];
+            }
+        }
+        return true;
+    }
+
     /// <summary>Splits ".Customer.Items[0].Qty" into Customer, Items, [0], Qty (indexes as ints), or null when malformed.</summary>
     private static List<object>? PathSegments(string path)
     {
